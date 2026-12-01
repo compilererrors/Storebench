@@ -26,7 +26,10 @@ public enum SavedTimeSeries {
     }
     public struct Series: Sendable, Codable, Equatable {
         public let key, label: String, points: [Point]
-        public init(key: String, label: String, points: [Point]) { self.key = key; self.label = label; self.points = points }
+        public let comparisonOf: String?
+        public init(key: String, label: String, points: [Point], comparisonOf: String? = nil) {
+            self.key = key; self.label = label; self.points = points; self.comparisonOf = comparisonOf
+        }
         public var json: JSONText { .object([("key", .string(key)), ("label", .string(label)), ("points", .array(points.map(\.json)))]) }
     }
     public struct Marker: Sendable, Codable, Equatable {
@@ -106,7 +109,10 @@ public enum SavedTimeSeries {
     private struct Interval: Hashable { let first, last: Int }
     private struct Prepared { let point: Point, interval: Interval }
     public static func layout(_ input: [Series], markers: [Marker] = []) -> Layout? {
-        let prepared = input.prefix(4).map { item in
+        let primary = Array(input.filter { $0.comparisonOf == nil }.prefix(ChartMeasures.limit))
+        let comparisons = primary.compactMap { series in input.first { $0.comparisonOf == series.key } }
+        let chosen = primary + comparisons
+        let prepared = chosen.map { item in
             var chosen: [Int: Prepared] = [:]
             for point in item.points {
                 guard let first = PeriodDates.number(point.start), let last = PeriodDates.number(point.end), last >= first else { continue }
@@ -117,7 +123,9 @@ public enum SavedTimeSeries {
         }
         let all = prepared.flatMap { $0 }
         guard let first = all.map({ $0.interval.first }).min(), let last = all.map({ $0.interval.last }).max() else { return nil }
-        let series = zip(input.prefix(4), prepared).map { item, points in Series(key: item.key, label: item.label, points: points.map(\.point)) }
+        let series = zip(chosen, prepared).map { item, points in
+            Series(key: item.key, label: item.label, points: points.map(\.point), comparisonOf: item.comparisonOf)
+        }
         let lookups = prepared.map { Dictionary($0.map { ($0.interval, $0.point) }, uniquingKeysWith: { _, last in last }) }
         let unique = Dictionary(all.map { ($0.interval, $0.point) }, uniquingKeysWith: { _, last in last })
         let keys = unique.keys.sorted { ($0.first, $0.last) < ($1.first, $1.last) }

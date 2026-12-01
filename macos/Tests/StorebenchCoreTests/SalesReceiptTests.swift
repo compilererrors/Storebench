@@ -55,14 +55,69 @@ import Testing
         await #expect(throws: AppStoreConnectClient.Failure.status(503)) { try await run(session, account: account, host: host) }
         #expect(await session.syncReceipts(accountId: account.id, appId: appId) == nil)
         transport(host, status: 404, bytes: Data())
-        await #expect(throws: SalesFailure.unavailable) { try await run(session, account: account, host: host) }
+        let pending = try await run(session, account: account, host: host)
+        #expect(pending.unavailableDays == ["2026-02-03"] && pending.noSalesDays.isEmpty)
+        let firstJob = try #require(try await session.salesDownloadJob(account: account, appId: appId))
+        let firstResult = try #require(firstJob.result)
+        #expect(firstJob.state == .complete && !firstResult.saved)
+        #expect(AppSync.salesItem(firstResult, checkedAt: firstJob.updatedAt, now: now).state == .waiting)
+        #expect(AppSync.salesItem(firstResult, checkedAt: firstJob.updatedAt, now: now.addingTimeInterval(172_800)).state == .partial)
         #expect(await session.syncReceipts(accountId: account.id, appId: appId)?.entries.first?.outcome == .unavailable)
         let count = files(host)
-        await #expect(throws: SalesFailure.unavailable) { try await run(session, account: account, host: host, now: now.addingTimeInterval(10)) }
+        _ = try await run(session, account: account, host: host, now: now.addingTimeInterval(10))
         #expect(files(host) == count)
-        await #expect(throws: SalesFailure.unavailable) { try await run(session, account: account, host: host, now: now.addingTimeInterval(901)) }
+        _ = try await run(session, account: account, host: host, now: now.addingTimeInterval(901))
         #expect(files(host) == count + 1)
         #expect(try await session.salesFileRecords(account: account, appId: appId).allSatisfy { $0.beginDate != "2026-02-03" })
+    }
+    @Test func aRecentServiceFailureKeepsSavedSalesAndIsNotWaitingForApple() async throws {
+        let helper = try SalesJobTests(), (session, account, root) = try await helper.session(); defer { try? FileManager.default.removeItem(at: root) }
+        let host = "sales-receipt-partial.appstoreconnect.test", report = bytes()
+        StubProtocol.handle(host) { request in
+            guard let url = request.url, request.httpMethod == "GET" else { return (400, [:], Data()) }
+            switch url.path {
+            case "/v1/apps/1000000001/inAppPurchasesV2", "/v1/apps/1000000001/subscriptionGroups":
+                return (200, [:], Data(#"{"data":[],"links":{}}"#.utf8))
+            case "/v1/salesReports":
+                let day = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "filter[reportDate]" }?.value
+                if day == "2026-02-03" { return (200, ["Content-Type": "application/a-gzip"], report) }
+                if day == "2026-02-02" { return (503, [:], Data()) }
+            default: break
+            }
+            Issue.record("Unexpected synthetic Sales request")
+            return (400, [:], Data())
+        }
+        let selection = try SalesDownloadSelection(source: .api, endDate: "2026-02-03", days: 2)
+        let (_, task) = try await session.createSalesDownload(account: account, appId: appId, selection: selection, client: SalesSyncTests().client(host, account: account), reporter: nil,
+                                                            reuseRunning: false, now: now, incremental: true, sharedBytes: SharedReportBytes())
+        #expect(try await #require(task).value.changes.added == 1)
+        let job = try #require(try await session.salesDownloadJob(account: account, appId: appId)), result = try #require(job.result)
+        #expect(try SalesDownloadJob(json: job.json).result?.failedDays == ["2026-02-02"])
+        #expect(SalesCalendar.awaitsPublication("2026-02-02", now: now))
+        let item = AppSync.salesItem(result, checkedAt: job.updatedAt, now: now)
+        #expect(item.state == .partial && item.detail.contains("1 failed download"))
+        #expect(await session.syncReceipts(accountId: account.id, appId: appId)?.entries.map(\.outcome) == [.withApp])
+    }
+    @Test func anExplicitAPINoSalesAnswerIsRecheckedBeforeSavingAQuietDay() async throws {
+        let helper = try SalesJobTests(), (session, account, root) = try await helper.session(); defer { try? FileManager.default.removeItem(at: root) }
+        let host = "sales-receipt-explicit.appstoreconnect.test"
+        StubProtocol.handle(host) { request in
+            switch request.url?.path {
+            case "/v1/salesReports":
+                return (404, ["Content-Type": "application/json"], Data(#"{"errors":[{"code":"NOT_FOUND","detail":"There were no sales for the date specified."}]}"#.utf8))
+            case "/v1/apps/1000000001/inAppPurchasesV2", "/v1/apps/1000000001/subscriptionGroups":
+                return (200, [:], Data(#"{"data":[],"links":{}}"#.utf8))
+            default:
+                Issue.record("Unexpected synthetic Sales request")
+                return (400, [:], Data())
+            }
+        }
+        let first = try await run(session, account: account, host: host)
+        #expect(first.unavailableDays == ["2026-02-03"] && first.noSalesDays.isEmpty)
+        let later = try await run(session, account: account, host: host, now: now.addingTimeInterval(172_800))
+        #expect(later.noSalesDays == ["2026-02-03"] && later.unavailableDays.isEmpty)
+        let records = try await session.salesFileRecords(account: account, appId: appId)
+        #expect(records.contains { $0.beginDate == "2026-02-03" && $0.noSales == true && $0.source == nil })
     }
     @Test func unattributedRowsRemainUnknownAndNoSalesCannotReplaceSavedSales() async throws {
         let helper = try SalesJobTests(), (session, account, root) = try await helper.session(); defer { try? FileManager.default.removeItem(at: root) }

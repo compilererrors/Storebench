@@ -44,10 +44,8 @@ extension WorkspaceSession {
     func syncReportingSource(account: Account) throws -> ReportingSource {
         try FileMutex.withLock(reportingMutex(accountId: account.id)) {
             _ = try currentAccount(account)
-            guard let connection = try salesConnection(accountId: account.id) else { throw SalesFailure.noConnection }
-            if connection.reporter != nil { return .reporter }
-            guard account.keyType == "team", !connection.vendorNumber.isEmpty else { throw SalesFailure.noConnection }
-            return .api
+            guard let source = try salesConnection(accountId: account.id)?.source(for: account) else { throw SalesFailure.noConnection }
+            return source
         }
     }
 
@@ -163,8 +161,6 @@ extension WorkspaceSession {
             for key in AppSync.executionOrder {
                 try check(); let index = current.items.firstIndex { $0.key == key }!
                 if current.items[index].state == .synced { continue }
-                current.items[index] = SyncItem(key: key, state: .running, detail: "Downloading this source. Saved data is kept.")
-                current.updatedAt = CustomerReview.isoString(Date()); try storeAccess { try ReportJobs.update(current, ownership: ownership, store: $0) }
                 do {
                     var waiting = false
                     while true {

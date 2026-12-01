@@ -142,7 +142,7 @@ import Testing
             let job = try #require(try await session.financialDownloadJob(account: account, appId: appId))
             #expect(job.state == .complete && job.completed == job.total && job.result?.reports == 0 && job.result?.reviewId == nil)
             #expect(job.result?.unavailable == (missing ? ["2026-04"] : []) && job.result?.noApp == (missing ? [] : ["2026-04"]))
-            #expect(AppSync.financialStatus(result).state == .partial)
+            #expect(AppSync.financialStatus(result).state == (missing ? .waiting : .partial))
             #expect(try await session.pendingFinancialDownload(accountId: account.id, appId: appId) == nil)
             #expect(try await session.financialReports(accountId: account.id, appId: appId).isEmpty)
         }

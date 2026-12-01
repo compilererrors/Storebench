@@ -105,6 +105,7 @@ public final class AppStoreConnectClient: NSObject, URLSessionTaskDelegate, Send
         var resources: [Resource] { switch self { case .one(let value): [value]; case .many(let values): values } }
     }
     public enum Failure: Error, Equatable { case invalidPath, invalidPagination, status(Int), agreement, unreadableResponse, paginationLimit }
+    enum DailySalesAnswer: Error { case noSales }
 
     /// Only Apple's bounded first error code identifies an agreement failure; upstream text is never retained.
     static func failure(status: Int, data: Data, contentType: String?) -> Failure {
@@ -192,8 +193,16 @@ public final class AppStoreConnectClient: NSObject, URLSessionTaskDelegate, Send
         return (page.data.resources, try nextCursor(link, initial: fixed, current: currentCursor))
     }
 
-    /// A report file (`application/a-gzip`) with the same read retries. Apple's 404 means no report exists yet.
+    /// A report file (`application/a-gzip`) with the same read retries.
     public func download(_ path: String, maxBytes: Int = 4_000_000) async throws -> Data {
+        try await download(path, maxBytes: maxBytes, readDailySalesAnswer: false)
+    }
+
+    func dailySalesReport(_ path: String) async throws -> Data {
+        try await download(path, maxBytes: 4_000_000, readDailySalesAnswer: true)
+    }
+
+    private func download(_ path: String, maxBytes: Int, readDailySalesAnswer: Bool) async throws -> Data {
         try accessCheck()
         guard let url = URL(string: path, relativeTo: origin), url.host == origin.host, path.hasPrefix("/v1/") else { throw Failure.invalidPath }
         var request = URLRequest(url: url)
@@ -212,7 +221,14 @@ public final class AppStoreConnectClient: NSObject, URLSessionTaskDelegate, Send
                 guard wait.isFinite, wait >= 0, wait <= 10 else { throw Failure.status(http.statusCode) }
                 try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)); continue
             }
-            guard (200..<300).contains(http.statusCode) else { throw Self.failure(status: http.statusCode, data: data, contentType: http.value(forHTTPHeaderField: "Content-Type")) }
+            let contentType = http.value(forHTTPHeaderField: "Content-Type")
+            if readDailySalesAnswer, url.path == "/v1/salesReports", http.statusCode == 404,
+               data.count <= 64_000, contentType?.lowercased().contains("json") == true,
+               let body = try? JSONText.parse(data), case .array(let errors)? = body["errors"], errors.count == 1,
+               errors[0]["code"] == .string("NOT_FOUND"), errors[0]["detail"] == .string("There were no sales for the date specified.") {
+                throw DailySalesAnswer.noSales
+            }
+            guard (200..<300).contains(http.statusCode) else { throw Self.failure(status: http.statusCode, data: data, contentType: contentType) }
             guard data.count <= maxBytes else { throw Failure.unreadableResponse }
             return data
         }

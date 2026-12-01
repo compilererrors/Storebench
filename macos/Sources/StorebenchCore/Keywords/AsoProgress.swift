@@ -179,22 +179,21 @@ public enum AsoProgress {
     }
 
     /// Saved daily reports prefer the first standard report for a date, matching Progress and Compare.
-    public static func points(_ metric: String, analytics: [AnalyticsPeriod], sales: [SalesPresentation.Period]) -> [AsoPoint] {
+    public static func points(_ metric: String, analytics: [AnalyticsPeriod], sales: [SalesPresentation.Period], reportedOnly: Bool = false) -> [AsoPoint] {
         if metric == "free" {
             return sales.filter { $0.beginDate == $0.endDate && $0.detailsComplete }
                 .map { AsoPoint(date: $0.beginDate, value: $0.rows.reduce(0) { $0 + Double($1.free) }) }.sorted { $0.date < $1.date }
         }
-        guard let measured = ["searchImpressions": "impressions", "searchViews": "views", "searchFirst": "first"][metric] else {
+        let searchMeasure = ["searchImpressions": "impressions", "searchViews": "views", "searchFirst": "first"][metric]
+        if metric == "paid" || searchMeasure == nil && !reportedOnly {
             return AsoComparison.points(metric, analytics: analytics, sales: sales)
         }
-        var chosen: [String: AnalyticsPeriod] = [:]
-        for period in analytics where period.kind == (measured == "first" ? "downloads" : "engagement") && period.granularity == "DAILY" && period.date == period.endDate {
-            if let prior = chosen[period.date], prior.level == "standard" || period.level != "standard" { continue }
-            chosen[period.date] = period
+        let measured = searchMeasure ?? metric
+        return AsoComparison.dailyAnalyticsPeriods(analytics, metric: measured).compactMap { period in
+            let facts = period.facts.filter { $0.metric == measured && (searchMeasure == nil || searchSource($0.source)) }
+            guard !reportedOnly || !facts.isEmpty else { return nil }
+            return AsoPoint(date: period.date, value: facts.reduce(0) { $0 + $1.count })
         }
-        return chosen.values.map { period in
-            AsoPoint(date: period.date, value: period.facts.filter { $0.metric == measured && searchSource($0.source) }.reduce(0) { $0 + $1.count })
-        }.sorted { $0.date < $1.date }
     }
 
     /// Apple's Source Type for App Store search. Report files spell it "App Store Search"; the comparison ignores case so either spelling counts.
@@ -227,6 +226,18 @@ public enum AsoProgress {
 }
 
 extension WorkspaceSession {
+    /// Saved input changes for an open ASO page. Job progress and cached view reads do not invalidate its local reports.
+    public func asoProgressStamp(accountId: String, appId: String) throws -> String {
+        try storeAccess { store in
+            let scope = "\(accountId):\(appId)"
+            let reports = try ["sales_index", "analytics_index", "sales", "analytics"].map {
+                try store.revision(namespace: $0, key: scope).map(String.init) ?? "-"
+            }
+            let notes = try store.revision(namespace: ChartNotes.namespace, key: ChartNotes.key(accountId, appId))
+            return ([try store.namespaceStamp("revisions"), notes.map(String.init) ?? "-"] + reports).joined(separator: ":")
+        }
+    }
+
     /// Listing change rows for this app's imported versions.
     public func asoProgress(accountId: String, appId: String) throws -> (revisions: [Revision], locales: [String], primaryLocale: String) {
         let revisions = try self.revisions(accountId: accountId, appId: appId)

@@ -228,7 +228,7 @@ extension WorkspaceSession {
     public func downloadFinancial(account: Account, appId: String, region: String, periods: [FiscalPeriod], client: AppStoreConnectClient? = nil,
                                   reporter: ReporterClient? = nil, source: ReportingSource? = nil, now: Date = Date()) async throws -> FinancialDownload {
         try Task.checkCancellation(); try financialFileScope(account, appId: appId)
-        let selectedSource = try source ?? (salesConnection(accountId: account.id)?.reporter == nil ? .api : .reporter)
+        let selectedSource = try source ?? salesConnection(accountId: account.id)?.source(for: account) ?? .api
         let selection = try FinancialDownloadSelection(source: selectedSource, periods: periods, region: region)
         let (job, task) = try await createFinancialDownload(account: account, appId: appId, selection: selection, client: client, reporter: reporter, reuseRunning: false, now: now)
         if let task { return try await withTaskCancellationHandler(operation: { try await task.value }, onCancel: { task.cancel() }) }

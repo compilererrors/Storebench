@@ -15,7 +15,7 @@ struct StorebenchOptionGroup<Content: View>: View {
         .padding(StorebenchTheme.measure("optionGroupPadding"))
         .frame(maxWidth: StorebenchTheme.measure("optionGroupWidth"), alignment: .leading)
         .background(StorebenchTheme.color("color-surface-subtle"), in: RoundedRectangle(cornerRadius: StorebenchTheme.controlRadius))
-        .overlay(RoundedRectangle(cornerRadius: StorebenchTheme.controlRadius).strokeBorder(StorebenchTheme.border))
+        .overlay(RoundedRectangle(cornerRadius: StorebenchTheme.controlRadius).strokeBorder(StorebenchTheme.border).allowsHitTesting(false))
         .accessibilityElement(children: .contain).accessibilityLabel(title)
     }
 }

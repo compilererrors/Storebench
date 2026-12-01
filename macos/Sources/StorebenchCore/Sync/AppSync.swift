@@ -4,7 +4,7 @@ import Foundation
 public enum AppSync {
     public static let sources = [("material", "Versions and Material"), ("pricing", "Prices"), ("sales", "Sales and Proceeds"), ("downloads", "Analytics · Downloads"),
                                  ("engagement", "Analytics · Discovery and Engagement"), ("finance", "Financial Reports"), ("reviews", "Ratings and Reviews")]
-    public static let executionOrder = ["pricing", "sales", "downloads", "engagement", "material", "finance", "reviews"]
+    public static let executionOrder = ["sales", "downloads", "engagement", "finance", "material", "pricing", "reviews"]
     public static func pending() -> [SyncItem] { sources.map { SyncItem(key: $0.0, state: .pending, detail: "Not checked in this sync yet.") } }
 
     public static func salesStatus(_ result: SalesSyncResult) -> (state: SyncItem.State, detail: String) {
@@ -25,7 +25,8 @@ public enum AppSync {
 
     public static func financialStatus(_ result: FinancialDownload) -> (state: SyncItem.State, detail: String) {
         let waiting = result.changes.contains(where: { $0.action != "unchanged" })
-        let state: SyncItem.State = waiting ? .attention : result.unavailable.isEmpty && result.noApp.isEmpty ? .synced : .partial
+        let state: SyncItem.State = waiting ? .attention : !result.noApp.isEmpty ? .partial :
+            result.unavailable.isEmpty ? .synced : result.reports.isEmpty ? .waiting : .partial
         var parts = [waiting ? "Downloaded. Open Financial Reports to review the fiscal dates and changes, then save the reports." :
             result.reports.isEmpty ? "No attributable reports were added. Existing reports are kept." : "The downloaded financial reports match saved history."]
         if !result.unavailable.isEmpty { parts.append("\(result.unavailable.count) fiscal periods remain unavailable and unknown.") }

@@ -10,6 +10,7 @@ struct AccountSettings: View {
     @State private var issueCodes: [String: String] = [:]
     @State private var connecting = false
     @State private var reconnecting: Account?
+    @State private var reporting: Account?
     private var connectedAccounts: [Account] { if case .unlocked(let accounts) = model.state { accounts } else { [] } }
     var body: some View {
         ScrollViewReader { scroll in
@@ -53,7 +54,8 @@ struct AccountSettings: View {
         }.storebenchWorking(working != nil)
             .task(id: recoveryRequest?.id) {
                 guard let accountId = recoveryRequest?.action.scope?.accountId,
-                      connectedAccounts.contains(where: { $0.id == accountId }) else { return }
+                      let account = connectedAccounts.first(where: { $0.id == accountId }) else { return }
+                if recoveryRequest?.action.target.anchor == "reporting-connection" { reporting = account; return }
                 await Task.yield(); guard !Task.isCancelled else { return }; scroll.scrollTo("account-\(accountId)", anchor: .top)
             }
             .trackUnsavedChanges(false, busy: working != nil)
@@ -63,12 +65,18 @@ struct AccountSettings: View {
             .sheet(item: $reconnecting) { account in
                 ReconnectAccountView(model: model, account: account) { reconnecting = nil }
             }
+            .sheet(item: $reporting) { account in
+                AccountReportingSettings(model: model, account: account) { reporting = nil }
+            }
         }
     }
     @ViewBuilder private func actions(_ account: Account) -> some View {
         Button(working == account.id ? "Checking…" : "Check Connection") { Task { await run(account, action: "check") } }
             .help("Checks the key with Apple and updates the list of apps it can reach.")
         Button("Reconnect This Key") { if working == nil { reconnecting = account } }
+            .storebenchWorking(working != nil)
+        Button("Set Up Reports…") { if working == nil { reporting = account } }
+            .help("Set up shared Sales and Trends and Financial Reports for this account.")
             .storebenchWorking(working != nil)
     }
     private func accountOptions(_ account: Account) -> some View {
@@ -101,6 +109,24 @@ struct AccountSettings: View {
             }
             await model.reloadAccounts()
         } catch { issueCodes[account.id] = RecoveryIssue.apple(error); messages[account.id] = accountMessage(error); await model.reloadAccounts() }
+    }
+}
+
+private struct AccountReportingSettings: View {
+    let model: LibraryModel, account: Account, done: () -> Void
+    @State private var source: ReportingSource = .api
+    @State private var working = false
+    @State private var protection = EditorProtection()
+
+    var body: some View {
+        StorebenchDialog(title: account.name, kind: .form, busy: working, close: { if protection.allowLeaving() { done() } }) {
+            ReportingSetupView(account: account, appId: nil, session: model.session, source: $source,
+                               disabled: model.isTerminating, onReady: { _ in }, onBusy: { working = $0 })
+        } actions: { EmptyView() }
+        .interactiveDismissDisabled()
+        .environment(model)
+        .environment(\.editorProtection, protection)
+        .background(EditorWindowGuard(protection: protection).frame(width: 0, height: 0))
     }
 }
 

@@ -17,7 +17,8 @@ struct AnalyticsActivityView: View {
     var openLocalizations: (() -> Void)? = nil
     var filters: AnyView? = nil
     var actions: AnyView? = nil
-    @State private var chartMetrics: [String] = []
+    @State private var chartMetrics = "auto"
+    @State private var style = SavedTimeSeries.Style.line.rawValue
     @State private var scale = "absolute"
     @State private var topMetric = "first"
     @State private var metric = "first"
@@ -26,6 +27,7 @@ struct AnalyticsActivityView: View {
     @State private var ordering = "count-desc"
     @State private var page = 1
     @State private var pageSize = 10
+    @State private var restored: Choices?
     private struct Input: Equatable, Sendable {
         let periods: [AnalyticsPeriod], metric: String, top: String, overlay: [String], indexed: Bool
     }
@@ -36,12 +38,14 @@ struct AnalyticsActivityView: View {
     @Environment(\.navigationPresentation) private var presentation
     /// The last figures prepared in this window, reused at once when the saved reports and choices are the same.
     private var preparedKey: String { "analytics-activity/prepared" + (presentation?.scope ?? "") }
-    private struct Choices: Equatable { var chartMetrics: [String]; var scale, topMetric, metric, dimension, query, ordering: String; var page, pageSize: Int }
+    private struct Choices: Codable, Equatable { var chartMetrics, style, scale, topMetric, metric, dimension, query, ordering: String; var page, pageSize: Int }
+    private var choices: Choices { Choices(chartMetrics: chartMetrics, style: style, scale: scale, topMetric: topMetric, metric: metric, dimension: dimension, query: query, ordering: ordering, page: page, pageSize: pageSize) }
+    private func resetPage() { if restored != choices { restored = nil; page = 1 } }
     private var input: Input { Input(periods: periods, metric: selectedMetric, top: selectedTop, overlay: overlay, indexed: scale == "indexed") }
     private var measures: [(String, String)] { kind == "downloads" ? Array(analyticsMeasures.prefix(4)) : Array(analyticsMeasures.suffix(4)) }
     private var selectedMetric: String { measures.contains { $0.0 == metric } ? metric : measures[0].0 }
     private var selectedTop: String { measures.contains { $0.0 == topMetric } ? topMetric : measures[0].0 }
-    private var overlay: [String] { let chosen = chartMetrics.filter { key in measures.contains { $0.0 == key } }; return chosen.isEmpty ? [measures[0].0] : chosen }
+    private var overlay: [String] { ChartMeasures.chosen(chartMetrics, allowed: measures.map { $0.0 }, fallback: [measures[0].0]) }
     private func label(_ metric: String) -> String { analyticsMeasures.first { $0.0 == metric }?.1 ?? metric }
     private func territory(_ key: String) -> String { AnalyticsPresentation.territoryName(key) }
     private func filtered(_ summary: AnalyticsPresentation.Summary, metric dataMetric: String) -> [AnalyticsPresentation.Row] {
@@ -55,15 +59,17 @@ struct AnalyticsActivityView: View {
                 guard !Task.isCancelled else { return nil as Prepared? }
                 let summary = try? AnalyticsPresentation.summary(expected.periods, metric: expected.metric)
                 let top = try? AnalyticsPresentation.summary(expected.periods, metric: expected.top)
-                let series = try? ReportCharts.analytics(expected.periods, metrics: expected.overlay, indexed: expected.indexed)
+                let series: [SavedTimeSeries.Series]? = expected.overlay.isEmpty ? [] : try? ReportCharts.analytics(expected.periods, metrics: expected.overlay, indexed: expected.indexed)
                 return Prepared(input: expected, summary: summary, top: top, series: series)
             }
             let next = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
             guard !Task.isCancelled, input == expected else { return }; prepared = next
             if let next { presentation?.rememberRead(next, preparedKey) }
         }
-        .historyValue("analytics-activity", Binding(get: { Choices(chartMetrics: chartMetrics, scale: scale, topMetric: topMetric, metric: metric, dimension: dimension, query: query, ordering: ordering, page: page, pageSize: pageSize) }, set: { value in
-            chartMetrics = value.chartMetrics; scale = value.scale; topMetric = value.topMetric; metric = value.metric; dimension = value.dimension; query = value.query; ordering = value.ordering; page = value.page; pageSize = value.pageSize
+        .reportChoices("analytics-activity-\(kind)", Binding(get: { choices }, set: { value in
+            chartMetrics = value.chartMetrics; style = value.style; scale = value.scale; topMetric = value.topMetric; metric = value.metric
+            dimension = value.dimension; query = value.query; ordering = value.ordering; page = max(1, value.page)
+            pageSize = CollectionPresentation<Int>.pageSizes.contains(value.pageSize) ? value.pageSize : 10; restored = choices
         }))
     }
     @ViewBuilder private var content: some View {
@@ -74,12 +80,13 @@ struct AnalyticsActivityView: View {
                 StorebenchCardSection(title: "Activity Summary", description: coverageText) { StorebenchMetricGrid { metrics(summary) } }
                 activityCard(summary, metric: prepared.input.metric)
                 StorebenchCardSection(title: "Activity Over Time", description: "Each point is one complete saved activity period in UTC. Missing intervals break the line. Indexed lines have an average of 100.") {
-                    ChartMeasureToggles(options: measures.map { (key: $0.0, title: $0.1) }, selection: Binding(get: { overlay }, set: { chartMetrics = $0 }))
+                    ChartMeasureToggles(options: measures.map { (key: $0.0, title: $0.1) }, selection: $chartMetrics, fallback: [measures[0].0])
                     StorebenchPicker("Scale", selection: $scale, hint: ChartScalePicker.explanation) { SelectionOption("Reported values", value: "absolute"); SelectionOption("Indexed · average = 100", value: "indexed") }.storebenchFormColumn()
                     if prepared.input.overlay.count == 1 && !prepared.input.indexed {
                         Text("Total: \(periods.isEmpty ? "—" : AsoProgress.count(summary.totals[prepared.input.overlay[0]] ?? 0))").font(.sbHeadline).frame(minHeight: 36, alignment: .topLeading)
                     }
-                    SavedReportChart(series: series, format: { value in AsoProgress.count(prepared.input.indexed ? value.rounded() : value) }, emptyText: "No saved activity for this selection. Missing reports are not zero activity.")
+                    SavedReportChart(series: series, format: { value in AsoProgress.count(prepared.input.indexed ? value.rounded() : value) },
+                                     emptyText: overlay.isEmpty ? "Choose a measure to show in the chart." : "No saved activity for this selection.", styleSelection: $style)
                 }
                 StorebenchCardSection(title: "Top Storefronts and Sources", description: "The eight largest reported groups for this measure in the selected dates.") {
                     StorebenchPicker("Measure for Top Lists", selection: Binding(get: { selectedTop }, set: { topMetric = $0 })) { selectionOptions(measures) { SelectionOption($0.1, value: $0.0) } }.storebenchFormColumn()
@@ -97,11 +104,10 @@ struct AnalyticsActivityView: View {
                     StorebenchTextLink("Apple Analytics metric definitions", destination: URL(string: "https://developer.apple.com/help/app-store-connect-analytics/reference/metrics-definitions")!)
                 }
             }
-            .onChange(of: kind) { chartMetrics = []; page = 1 }
-            .onChange(of: metric) { page = 1 }
-            .onChange(of: dimension) { query = ""; page = 1 }
-            .onChange(of: query) { page = 1 }
-            .onChange(of: ordering) { page = 1 }
+            .onChange(of: metric) { resetPage() }
+            .onChange(of: dimension) { if restored != choices { query = ""; resetPage() } }
+            .onChange(of: query) { resetPage() }
+            .onChange(of: ordering) { resetPage() }
         } else if prepared?.input != input {
             Self.placeholder(filters: filters, actions: actions)
         } else {
@@ -144,7 +150,7 @@ struct AnalyticsActivityView: View {
                 sort: Binding(get: { ordering.hasPrefix("name") ? "name" : "count" }, set: { ordering = $0 + (ordering.hasSuffix("asc") ? "-asc" : "-desc") }),
                 descending: Binding(get: { ordering.hasSuffix("desc") }, set: { ordering = (ordering.hasPrefix("name") ? "name" : "count") + ($0 ? "-desc" : "-asc") }),
                 options: [("count", "Count"), ("name", "Name")], pageSize: $pageSize, searchTitle: "Find activity")
-                .onChange(of: pageSize) { page = 1 }
+                .onChange(of: pageSize) { resetPage() }
             if rows.isEmpty { Text("No reported activity for this selection.").font(.sbCallout).foregroundStyle(StorebenchTheme.muted) }
             StorebenchTableFrame {
                 StorebenchResizableTableViewport(key: "analytics-activity", minimum: [250, 150, 100], weights: [3, 1, 1], height: DataTablePresentation.headerHeight + Double(min(pageSize, max(0, rows.count - (current - 1) * pageSize))) * DataTablePresentation.rowHeight) { columns, resize in
@@ -161,6 +167,9 @@ struct AnalyticsActivityView: View {
                 }
             }
             StorebenchPagination(page: current, count: pages) { page = $0 }
+            StorebenchActionGroup {
+                Button("Reset Filters") { metric = measures[0].0; dimension = "territory"; query = ""; ordering = "count-desc"; page = 1; pageSize = 10 }
+            }
         }
     }
 }

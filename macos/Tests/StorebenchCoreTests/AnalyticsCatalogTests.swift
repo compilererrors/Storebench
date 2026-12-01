@@ -92,6 +92,42 @@ import Testing
         #expect(StubProtocol.requests(host).allSatisfy { !$0.url!.path.contains("segments") })
     }
 
+    @Test func downloadDiscoveryGetsMissingProcessingDatesFromEarlierRequests() async throws {
+        let (session, root) = try AnalyticsSyncTests().session()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let account = try #require(try await session.accounts().first)
+        let host = "analytics-window.appstoreconnect.test", api = try client(host, account: account)
+        StubProtocol.handle(host) { request in
+            #expect(request.httpMethod == "GET")
+            let dates = request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }?
+                .queryItems?.first { $0.name == "filter[processingDate]" }?.value
+            switch request.url?.path {
+            case "/v1/apps/1000000001/analyticsReportRequests":
+                return Self.page([Self.request("synthetic-stopped", stopped: true), Self.request("synthetic-current")])
+            case "/v1/analyticsReportRequests/synthetic-current/reports":
+                return Self.page([Self.report("synthetic-current-report")])
+            case "/v1/analyticsReportRequests/synthetic-stopped/reports":
+                return Self.page([Self.report("synthetic-old-report")])
+            case "/v1/analyticsReports/synthetic-current-report/instances":
+                #expect(dates == "2026-02-10,2026-02-11,2026-02-12")
+                return Self.page([Self.instance("synthetic-current-instance", date: "2026-02-12")])
+            case "/v1/analyticsReports/synthetic-old-report/instances":
+                #expect(dates == "2026-02-10,2026-02-11")
+                return Self.page([Self.instance("synthetic-old-instance", date: "2026-02-10")])
+            default:
+                Issue.record("Unexpected report discovery request")
+                return (404, [:], Data())
+            }
+        }
+        let (catalog, instances) = try await session.analyticsDiscovery(
+            account: account, appId: "1000000001", kind: "downloads", processingDays: ["2026-02-10", "2026-02-11", "2026-02-12"],
+            client: api, level: "standard", granularity: "DAILY", requestId: nil,
+            now: Date(timeIntervalSince1970: 1_775_000_000), downloading: true
+        )
+        #expect(catalog.availability.matchingInstances == 2)
+        #expect(Set(instances.map(\.processingDate)) == ["2026-02-10", "2026-02-12"])
+    }
+
     @Test func allAvailabilityGuidanceStatesKeepSavedHistory() async throws {
         let (session, root) = try AnalyticsSyncTests().session(); defer { try? FileManager.default.removeItem(at: root) }
         let account = try #require(try await session.accounts().first)

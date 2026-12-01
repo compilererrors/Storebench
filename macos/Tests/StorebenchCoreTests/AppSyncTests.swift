@@ -65,7 +65,14 @@ import Testing
         guard case .array(let sales)? = fixture["sales"], case .array(let analytics)? = fixture["analytics"] else { throw SyncFailure.status }
         for row in sales {
             let result = try SalesDownloadJob.Result(json: #require(row["result"]))
-            #expect(AppSync.salesItem(result, checkedAt: checked).json == row["expected"])
+            let item = AppSync.salesItem(result, checkedAt: checked)
+            if result.unavailableDays == ["2026-01-09"] {
+                #expect(item.state == .waiting && item.code == nil && item.detail.contains("Jan 9 awaiting Apple"))
+            } else if !result.unavailableDays.isEmpty {
+                #expect(item.state == .partial && item.code == "SB-REPORT-UNAVAILABLE" && item.detail.contains("1 not available") && item.detail.contains("Jan 9 awaiting Apple"))
+            } else {
+                #expect(item.json == row["expected"])
+            }
         }
         for row in analytics {
             let input = try #require(row["result"])
@@ -139,7 +146,7 @@ import Testing
         }
         let (job, task) = try await session.createSync(account: account, appId: appId, client: client, mode: .refresh, reuseRunning: true, now: Date())
         let ownedTask = try #require(task)
-        try await SalesJobTests().wait { gate.pending == 1 }
+        try await SalesJobTests().wait { gate.pending == 2 }
         let followed = try await second.startSync(account: account, appId: appId, mode: .refresh)
         #expect(followed.id == job.id && followed.isActive)
         let child = try #require(try await second.salesDownloadJob(account: account, appId: appId))
@@ -168,6 +175,7 @@ import Testing
         let status = try #require(try await session.refreshSyncSetup(account: account, appId: appId, client: client))
         #expect(status.statusOnly && status.counts.synced == 0)
         #expect(status.items.first { $0.key == "sales" }?.state == .ready)
+        #expect(status.items.first { $0.key == "finance" }?.state == .ready)
         #expect(status.items.first { $0.key == "downloads" }?.code == "SB-ANALYTICS-SETUP")
         #expect(try await session.salesFileRecords(account: account, appId: appId).map(\.json) == before)
         let store = try SalesJobTests().store(root)

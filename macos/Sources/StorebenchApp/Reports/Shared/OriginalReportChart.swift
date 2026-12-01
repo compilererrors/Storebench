@@ -15,26 +15,35 @@ struct OriginalReportChart: View {
         }
     }
     let source: Source
+    var displayCurrency: String? = nil
     @State private var metric = "paid"
     @State private var currencies = ""
     @State private var indexed = false
+    @State private var style = SavedTimeSeries.Style.line.rawValue
+    private struct Choices: Codable, Equatable { var metric, currencies, style: String; var indexed: Bool }
     private struct Input: Equatable, Sendable { let source: Source, metric: String, currencies: [String], indexed: Bool }
     private struct Prepared: Sendable { let input: Input, series: [SavedTimeSeries.Series]? }
     @State private var prepared: Prepared?
-    /// The currencies drawn together; the first reported currency until others are chosen.
-    private var chosen: [String] { ChartMeasures.chosen(currencies, allowed: source.currencies, fallback: Array(source.currencies.prefix(1))) }
+    private var defaultCurrencies: [String] {
+        let available = source.currencies
+        if let displayCurrency, available.contains(displayCurrency) { return [displayCurrency] }
+        return Array(available.prefix(ChartMeasures.limit))
+    }
+    private var chosen: [String] { ChartMeasures.chosen(currencies, allowed: source.currencies, fallback: defaultCurrencies, maximum: source.currencies.count) }
     private var selectedMetric: String { source.financial ? metric : "proceeds" }
     /// The scale the chart actually draws: reported values whenever the scale choice is not shown.
-    private var drawnIndexed: Bool { ChartMeasures.indexed(indexed, metric: selectedMetric, currencies: source.currencies.count) }
+    private var drawnIndexed: Bool { ChartMeasures.indexed(indexed, metric: selectedMetric, currencies: chosen.count) }
     private var input: Input { Input(source: source, metric: selectedMetric, currencies: chosen, indexed: drawnIndexed) }
-    private func label(_ value: Double) -> String {
-        if drawnIndexed { return AsoProgress.count(value.rounded()) }
-        guard selectedMetric == "proceeds" else { return AsoProgress.count(value) }
-        let digits = chosen.count == 1 ? ReportMoney.fractionDigits(chosen[0]) : 2, amount = String(format: "%.*f", locale: Locale(identifier: "en_US_POSIX"), digits, value)
-        return chosen.count == 1 ? ReportMoney.label(amount, currency: chosen[0]) : amount
+    private func label(_ value: Double, input: Input, group: Int) -> String {
+        if input.indexed { return AsoProgress.count(value.rounded()) }
+        guard input.metric == "proceeds" else { return AsoProgress.count(value) }
+        let series = Array(input.currencies.dropFirst(group).prefix(ChartMeasures.limit))
+        let currency = series.count == 1 ? series.first : nil
+        let amount = String(format: "%.*f", locale: Locale(identifier: "en_US_POSIX"), currency.map(ReportMoney.fractionDigits) ?? 2, value)
+        return currency.map { ReportMoney.label(amount, currency: $0) } ?? amount
     }
     var body: some View {
-        Card(title: source.financial ? "Financial periods" : "Original proceeds over time", subtitle: "Complete saved report intervals. Original currencies stay separate; missing amounts remain unknown. These are reported proceeds, not bank payouts.") {
+        Card(title: source.financial ? "Financial Periods" : "Original Proceeds Over Time", subtitle: "Amounts use the original report currencies. Missing amounts remain unknown.") {
             if source.financial {
                 StorebenchPicker("Measure", selection: $metric) {
                     SelectionOption("Paid units", value: "paid"); SelectionOption("Returned units", value: "returned")
@@ -42,35 +51,47 @@ struct OriginalReportChart: View {
                     SelectionOption("Reported proceeds", value: "proceeds")
                 }.storebenchFormColumn()
             }
-            if ChartMeasures.scaleOffered(metric: selectedMetric, currencies: source.currencies.count) {
+            if selectedMetric == "proceeds", !source.currencies.isEmpty {
                 StorebenchCardSection(title: "Original Report Currencies") {
-                    ChartMeasureToggles(options: source.currencies.map { (key: $0, title: $0) }, chosen: chosen) { currencies = $0 }
-                    ChartScalePicker(indexed: $indexed)
-                    if chosen.count > 1 && !indexed {
-                        Text("Amounts in different currencies share one axis and are not converted. Choose Indexed to compare their shape.").font(.sbCaption).foregroundStyle(StorebenchTheme.muted)
+                    ChartMeasureToggles(options: source.currencies.map { (key: $0, title: $0) }, selection: $currencies,
+                                        fallback: defaultCurrencies, maximum: source.currencies.count)
+                    if ChartMeasures.scaleOffered(metric: selectedMetric, currencies: source.currencies.count) {
+                        ChartScalePicker(indexed: $indexed).storebenchWorking(chosen.count < 2)
+                        Text("Each currency keeps its own units. Indexed compares their trends on a common scale.")
+                            .font(.sbCaption).foregroundStyle(StorebenchTheme.muted)
                     }
                 }
             }
             if selectedMetric == "proceeds", source.currencies.isEmpty {
                 Text("No original currency amounts are available in this selection.").foregroundStyle(StorebenchTheme.muted)
+            } else if selectedMetric == "proceeds", chosen.isEmpty {
+                Text("Select a currency to show reported proceeds.").foregroundStyle(StorebenchTheme.muted)
+                    .frame(maxWidth: .infinity, minHeight: 320, alignment: .topLeading)
             } else if let prepared, prepared.input == input, let series = prepared.series {
                 if case .sales(let periods) = source, case let unverified = ReportCharts.unverifiedProceeds(periods), unverified > 0 {
-                    Text("\(unverified) of \(periods.count) report \(periods.count == 1 ? "period is" : "periods are") not plotted: their proceeds or product coverage need verification, so their amounts stay unknown here and the totals above are partial. Download those reports again to verify them.")
+                    Text("\(unverified) of \(periods.count) periods have incomplete proceeds or product coverage. The chart shows the known amounts and marks them Partial in the period details.")
                         .foregroundStyle(StorebenchTheme.muted).fixedSize(horizontal: false, vertical: true)
                 }
-                SavedReportChart(series: series, format: label, note: "The inspection shows original amounts. Gaps and unavailable details are never filled with zero.")
+                ForEach(Array(stride(from: 0, to: series.count, by: ChartMeasures.limit)), id: \.self) { offset in
+                    SavedReportChart(series: Array(series.dropFirst(offset).prefix(ChartMeasures.limit)),
+                                     format: { label($0, input: prepared.input, group: offset) }, styleSelection: $style)
+                }
             } else if prepared?.input != input {
                 StorebenchLoadingStatus(message: "Preparing saved reports…", surface: false).frame(maxWidth: .infinity, minHeight: 320, alignment: .topLeading)
             } else {
                 Text("Saved report intervals could not be validated. Read the original reports before continuing.").foregroundStyle(StorebenchTheme.muted)
             }
-        }.task(id: input) {
+        }
+        .reportChoices("original-report-chart", Binding(get: { Choices(metric: metric, currencies: currencies, style: style, indexed: indexed) }, set: {
+            metric = $0.metric; currencies = $0.currencies; style = $0.style; indexed = $0.indexed
+        }))
+        .task(id: input) {
             let expected = input
             let worker = Task.detached(priority: .userInitiated) {
                 guard !Task.isCancelled else { return nil as Prepared? }
                 let reported: [SavedTimeSeries.Series]?
                 switch expected.source {
-                case .sales(let periods): reported = try? expected.currencies.flatMap { try ReportCharts.salesProceeds(periods, currency: $0) }
+                case .sales(let periods): reported = try? ReportCharts.salesProceeds(periods, currencies: expected.currencies)
                 case .financial(let periods):
                     reported = expected.metric == "proceeds" ? try? expected.currencies.flatMap { try ReportCharts.financial(periods, metric: expected.metric, currency: $0) }
                         : try? ReportCharts.financial(periods, metric: expected.metric)

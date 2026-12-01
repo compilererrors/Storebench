@@ -24,9 +24,12 @@ public struct SyncReceipt: Sendable, Equatable {
         let age = now.timeIntervalSince(checked); return age >= 0 && age < ttl
     }
     public static func bytesFingerprint(_ bytes: Data) -> String { SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined() }
-    public static func salesKey(vendor: String, reporterAccount: String?, sku: String?, scope: ProductScope, day: String) -> String {
-        JSONText.array([.string("sales-v3"), .string(vendor), .string(reporterAccount ?? "api"), .string(sku ?? ""),
-                        .object([("ids", .array(scope.ids.map(JSONText.string))), ("complete", .bool(scope.complete))]), .string(day)]).sha256
+    public static func salesKey(vendor: String, reporterAccount: String?, sku: String?, scope: ProductScope, day: String, reporterCredentialId: String? = nil) -> String {
+        var parts: [JSONText] = [.string("sales-v3"), .string(vendor), .string(reporterAccount ?? "api"), .string(sku ?? ""),
+                                 .object([("ids", .array(scope.ids.map(JSONText.string))), ("complete", .bool(scope.complete))]), .string(day)]
+        // Reporter receipts from before the vendor was kept separately cannot identify the connection that produced them.
+        if let reporterCredentialId { parts.append(.string(reporterCredentialId)) }
+        return JSONText.array(parts).sha256
     }
     public static func analyticsKey(kind: String, level: String, granularity: String, instance: String, processingDate: String) -> String {
         JSONText.array([.string("analytics-v1"), .string(kind), .string(level), .string(granularity), .string(instance), .string(processingDate)]).sha256

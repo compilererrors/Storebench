@@ -251,7 +251,7 @@ extension WorkspaceSession {
         let today = ReportTables.dayFormat.string(from: now), importedAt = CustomerReview.isoString(now)
         var reports: [FinancialReport] = [], noApp: [String] = [], unavailable: [String] = [], bytes = 0, expanded = 0
 
-        let download: (FiscalPeriod) async throws -> Data?
+        let download: @Sendable (FiscalPeriod) async throws -> Data?
         if let reporterConnection = connection.reporter {
             guard let reporter else { throw FinanceFailure.noConnection }
             let vendor = reporterConnection.vendorNumber
@@ -271,33 +271,41 @@ extension WorkspaceSession {
                 do { return try await client.download("/v1/financeReports?\(query)", maxBytes: byteLimit) } catch AppStoreConnectClient.Failure.status(404) { return nil }
             }
         }
-        for (index, period) in periods.enumerated() {
+        let batchSize = ReportJobs.downloadBatchSize
+        for offset in stride(from: 0, to: periods.count, by: batchSize) {
             try Task.checkCancellation(); try check()
-            guard let data = try await download(period) else {
-                try check(); unavailable.append(period.key); try progress(.downloading, index + 1, bytes); continue
+            let batch = Array(periods[offset..<min(offset + batchSize, periods.count)])
+            let answers = await ReportJobs.fetchBatch(batch, download: download)
+            for (index, response) in zip(batch, answers).enumerated() {
+                let (period, answer) = response
+                let checked = offset + index + 1
+                try Task.checkCancellation(); try check()
+                guard let data = try answer.get() else {
+                    try check(); unavailable.append(period.key); try progress(.downloading, checked, bytes); continue
+                }
+                try check()
+                bytes += data.count
+                guard bytes <= byteLimit else { throw FinanceFailure.size }
+                // Gzip and plain tab-separated reports are both unpacked; the parser validates the columns.
+                guard data.count > 2 else { throw FinanceFailure.format }
+                let decoded: Data
+                do { decoded = try ReportFiles.unpack(data, limit: byteLimit) }
+                catch ReportFiles.Failure.size { throw FinanceFailure.size }
+                catch is CancellationError { throw CancellationError() }
+                catch { throw FinanceFailure.format }
+                expanded += decoded.count
+                guard expanded <= byteLimit else { throw FinanceFailure.size }
+                let text: String
+                do { text = try ReportFiles.utf8(decoded, stripBom: true) } catch { throw FinanceFailure.format }
+                let table: ReportTables.Validated
+                do { table = try ReportTables.parseValidated(text) } catch { throw FinanceFailure.format }
+                do {
+                    let report = try FinancialReports.fromValidatedTable(table, scope: region, appId: appId, importedAt: importedAt)
+                    guard report.endDate < today, !reports.contains(where: { $0.beginDate == report.beginDate && $0.endDate == report.endDate }) else { throw FinanceFailure.period }
+                    reports.append(report)
+                } catch is FinancialReports.NotFound { noApp.append(period.key) }
+                try progress(.downloading, checked, bytes)
             }
-            try check()
-            bytes += data.count
-            guard bytes <= byteLimit else { throw FinanceFailure.size }
-            // Gzip and plain tab-separated reports are both unpacked; the parser validates the columns.
-            guard data.count > 2 else { throw FinanceFailure.format }
-            let decoded: Data
-            do { decoded = try ReportFiles.unpack(data, limit: byteLimit) }
-            catch ReportFiles.Failure.size { throw FinanceFailure.size }
-            catch is CancellationError { throw CancellationError() }
-            catch { throw FinanceFailure.format }
-            expanded += decoded.count
-            guard expanded <= byteLimit else { throw FinanceFailure.size }
-            let text: String
-            do { text = try ReportFiles.utf8(decoded, stripBom: true) } catch { throw FinanceFailure.format }
-            let table: ReportTables.Validated
-            do { table = try ReportTables.parseValidated(text) } catch { throw FinanceFailure.format }
-            do {
-                let report = try FinancialReports.fromValidatedTable(table, scope: region, appId: appId, importedAt: importedAt)
-                guard report.endDate < today, !reports.contains(where: { $0.beginDate == report.beginDate && $0.endDate == report.endDate }) else { throw FinanceFailure.period }
-                reports.append(report)
-            } catch is FinancialReports.NotFound { noApp.append(period.key) }
-            try progress(.downloading, index + 1, bytes)
         }
         try check(); try progress(.preparing, periods.count, bytes)
         let saved = try financialFileSnapshot(account: account, appId: appId)

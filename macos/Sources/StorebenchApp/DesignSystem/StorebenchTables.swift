@@ -144,11 +144,13 @@ struct StorebenchReportTableControls: View {
     @Binding var order: String
     @Binding var pageSize: Int
     let options: [(String, String)], searchTitle: String
+    var filter: Binding<String>? = nil
+    var filters: [(String, String)] = []
     var body: some View {
         StorebenchTableControls(query: $query,
             sort: Binding(get: { order.components(separatedBy: ":")[0] }, set: { order = $0 + (order.hasSuffix(":desc") ? ":desc" : ":asc") }),
             descending: Binding(get: { order.hasSuffix(":desc") }, set: { order = order.components(separatedBy: ":")[0] + ($0 ? ":desc" : ":asc") }),
-            options: options, pageSize: $pageSize, searchTitle: searchTitle)
+            options: options, pageSize: $pageSize, searchTitle: searchTitle, filter: filter, filters: filters)
     }
 }
 

@@ -211,8 +211,9 @@ import Testing
         let f = try await AccountLifecycleTests().fixture(); defer { try? FileManager.default.removeItem(at: f.root) }
         let host = "reporter-api-choice.reporting.test"; discovery(host: host, f: f)
         guard case .connected(let first) = try await connect(f, baseline: baseline(f), host: host) else { Issue.record("Expected connect"); return }
-        let saved = try await f.session.saveApiReportingVendor(account: f.account, appId: app, vendorNumber: "300000", baseline: first)
+        let saved = try await f.session.saveApiReportingVendor(account: f.account, vendorNumber: "300000", baseline: first)
         #expect(saved.connection?.reporter == first.connection?.reporter && saved.connection?.vendorNumber == "300000")
+        #expect(try await f.session.syncReportingSource(account: f.account) == .api)
         let reads = f.storage.counts.reads
         let api = try await f.session.capturedSalesConnection(accountId: f.account.id, reporter: nil, source: .api)
         #expect(api?.vendorNumber == "300000" && api?.reporter == nil && f.storage.counts.reads == reads)
@@ -225,13 +226,20 @@ import Testing
             return (200, ["Content-Type": "application/a-gzip"], SalesSyncTests.report([["APPLE", "SYNTHETIC", "1000000001", "1F", "3", "0.99", "02/10/2026", "02/10/2026", "US", ""]]))
         }
         let client = try FinanceSyncTests().client(apiHost, f.account)
-        let finance = try await f.session.downloadFinancial(account: f.account, appId: app, region: "ZZ", periods: [FiscalPeriod(year: 2026, period: 4)], client: client, source: .api)
+        let finance = try await f.session.downloadFinancial(account: f.account, appId: app, region: "ZZ", periods: [FiscalPeriod(year: 2026, period: 4)], client: client)
         #expect(finance.reports.count == 1)
-        _ = try await f.session.downloadSales(account: f.account, appId: app, days: ["2026-02-10"], client: client, source: .api)
+        _ = try await f.session.downloadSales(account: f.account, appId: app, days: ["2026-02-10"], client: client)
         #expect(StubProtocol.requests(host).count == reporterRequests && f.storage.counts.reads == reads)
         #expect(try await baseline(f) == saved)
         await #expect(throws: ReporterSetupFailure.changed) { try await f.session.saveApiReportingVendor(account: f.account, appId: app, vendorNumber: "400000", baseline: first) }
         for vendor in ["invalid", "20000", "٢٠٠٠٠٠", "123456789012345678901"] { await #expect(throws: ReporterSetupFailure.invalid) { try await f.session.saveApiReportingVendor(account: f.account, appId: app, vendorNumber: vendor, baseline: saved) } }
+        let selected = try await f.session.useReporterForSync(account: f.account, baseline: saved)
+        #expect(selected.connection?.vendorNumber == "300000")
+        #expect(try await f.session.syncReportingSource(account: f.account) == .reporter)
+        guard case .connected(let replaced) = try await connect(f, baseline: selected, host: host, token: secondToken) else {
+            Issue.record("Expected Reporter replacement"); return
+        }
+        #expect(replaced.connection?.vendorNumber == "300000" && replaced.connection?.reporter?.vendorNumber == "200000")
     }
     @Test func storedForeignScopesAndMalformedConnectionMetadataFailBeforeCredentialAccess() async throws {
         let f = try await AccountLifecycleTests().fixture(); defer { try? FileManager.default.removeItem(at: f.root) }

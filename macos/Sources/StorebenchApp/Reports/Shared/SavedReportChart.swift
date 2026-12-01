@@ -10,11 +10,13 @@ struct SavedReportChart: View {
     @State private var prepared: Prepared?
     private var input: Input { Input(series: series, markers: markers) }
     let format: (Double) -> String, note: String?, emptyText: String
+    private let styleSelection: Binding<String>?
     /// Marker colors by kind with their legend names, and what choosing a marker opens. The caller decides what kinds mean.
     let markerKinds: [(kind: String, title: String, color: Color)], onMarker: ((String) -> Void)?
     init(series: [SavedTimeSeries.Series], markers: [SavedTimeSeries.Marker] = [], format: @escaping (Double) -> String = AsoProgress.count, note: String? = nil, emptyText: String = "Choose at least one measure with saved reports. Missing reports are not zero activity.",
-         markerKinds: [(kind: String, title: String, color: Color)] = [], onMarker: ((String) -> Void)? = nil) {
+         markerKinds: [(kind: String, title: String, color: Color)] = [], onMarker: ((String) -> Void)? = nil, styleSelection: Binding<String>? = nil) {
         self.series = series; self.markers = markers; self.format = format; self.note = note; self.emptyText = emptyText; self.markerKinds = markerKinds; self.onMarker = onMarker
+        self.styleSelection = styleSelection
     }
     private func color(_ marker: SavedTimeSeries.Marker) -> Color {
         markerKinds.first { $0.kind == marker.kind }?.color ?? (marker.active ? StorebenchTheme.ink : StorebenchTheme.muted)
@@ -29,7 +31,8 @@ struct SavedReportChart: View {
     @State private var active: Int?
     /// One chart type for every chart, remembered on this Mac.
     @AppStorage("chart.style") private var styleName = SavedTimeSeries.Style.line.rawValue
-    private var style: SavedTimeSeries.Style { SavedTimeSeries.Style(rawValue: styleName) ?? .line }
+    private var style: SavedTimeSeries.Style { SavedTimeSeries.Style(rawValue: chartStyle.wrappedValue) ?? .line }
+    private var chartStyle: Binding<String> { styleSelection ?? $styleName }
     private func day(_ value: Double) -> Date { Date(timeIntervalSince1970: value * 86_400) }
     @FocusState private var focused: Bool
     private let colors: [Color] = (1...4).map { StorebenchTheme.color("chart-series-\($0)") }
@@ -46,19 +49,26 @@ struct SavedReportChart: View {
             }
             let next = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
             guard !Task.isCancelled, input == expected, let next else { return }
-            prepared = next; active = nil
+            let previous = prepared?.layout.flatMap { layout in active.flatMap { layout.slots.indices.contains($0) ? layout.slots[$0] : nil } }
+            prepared = next
+            active = next.layout?.slots.firstIndex { $0.start == previous?.start && $0.end == previous?.end }
         }
     }
     @ViewBuilder private var content: some View {
-        if let prepared, prepared.input == input, let layout = prepared.layout {
+        if let prepared, let layout = prepared.layout {
             let selected = active.flatMap { layout.slots.isEmpty ? nil : layout.slots[min(max(0, $0), layout.slots.count - 1)] }
+            let primary = layout.series.filter { $0.comparisonOf == nil }
+            let hasComparisons = primary.count < layout.series.count
             // Bars keep every report period; lines and areas may thin a long series to its drawing envelope.
             let drawn = style == .bars ? layout.runs : prepared.drawing
-            StorebenchChoicePicker("Chart type", selection: $styleName, options: SavedTimeSeries.Style.allCases.map { ($0.rawValue, $0.title) }).storebenchFormColumn()
+            StorebenchChoicePicker(styleSelection == nil ? "Chart type" : "Chart Type", selection: chartStyle, options: SavedTimeSeries.Style.allCases.map { ($0.rawValue, $0.title) }).storebenchFormColumn()
             StorebenchMetricGrid(maximumColumns: 4, minimumWidth: 180) {
-                ForEach(Array(layout.series.enumerated()), id: \.element.key) { index, item in
+                ForEach(Array(primary.enumerated()), id: \.element.key) { index, item in
                     HStack(spacing: 7) { Circle().fill(colors[index]).frame(width: 8, height: 8).accessibilityHidden(true); Text(item.label).foregroundStyle(StorebenchTheme.ink) }.font(.sbCaption)
                 }
+            }
+            if hasComparisons {
+                Text("Dashed Lines · Previous Period").font(.sbCaption).foregroundStyle(StorebenchTheme.muted)
             }
             let shownKinds = markerKinds.filter { kind in layout.markers.contains { $0.kind == kind.kind } }
             if !shownKinds.isEmpty {
@@ -76,23 +86,27 @@ struct SavedReportChart: View {
                             .foregroundStyle(StorebenchTheme.color("chart-gap"))
                     }
                     ForEach(Array(layout.series.enumerated()), id: \.element.key) { index, item in
+                        let seriesColor = colors[primary.firstIndex { $0.key == (item.comparisonOf ?? item.key) } ?? 0]
+                        let comparison = item.comparisonOf != nil
                         ForEach(Array(drawn[index].enumerated()), id: \.offset) { runIndex, run in
                             ForEach(run, id: \.start) { point in
-                                if style == .bars {
-                                    if let span = SavedTimeSeries.barSpan(point, index: index, count: layout.series.count) {
+                                if !comparison && style == .bars {
+                                    if let span = SavedTimeSeries.barSpan(point, index: index, count: primary.count) {
                                         BarMark(xStart: .value("Report period from", day(span.start)), xEnd: .value("Report period through", day(span.end)), y: .value("Value", point.value!))
-                                            .foregroundStyle(colors[index])
+                                            .foregroundStyle(seriesColor)
                                     }
                                 } else {
-                                    if style == .area {
+                                    if !comparison && style == .area {
                                         AreaMark(x: .value("Report period", point.date), y: .value("Value", point.value!), series: .value("Run", "\(item.key):\(runIndex)"), stacking: .unstacked)
-                                            .foregroundStyle(colors[index].opacity(0.18))
+                                            .foregroundStyle(seriesColor.opacity(0.18))
                                     }
                                     LineMark(x: .value("Report period", point.date), y: .value("Value", point.value!), series: .value("Run", "\(item.key):\(runIndex)"))
-                                        .foregroundStyle(colors[index])
-                                    if style == .line || run.count == 1 {
+                                        .foregroundStyle(seriesColor)
+                                        .lineStyle(StrokeStyle(lineWidth: 2, dash: comparison ? [6, 4] : []))
+                                    if !comparison && style == .line || run.count == 1 {
                                         PointMark(x: .value("Report period", point.date), y: .value("Value", point.value!))
-                                            .foregroundStyle(colors[index]).symbolSize(18)
+                                            .foregroundStyle(seriesColor)
+                                            .symbol(comparison ? .diamond : .circle).symbolSize(18)
                                     }
                                 }
                             }

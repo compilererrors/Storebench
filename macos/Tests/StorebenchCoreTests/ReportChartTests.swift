@@ -132,7 +132,7 @@ import Testing
         let invalid = try helper.periods(fixture["periods"]!)
         #expect(throws: FinanceFailure.overlap) { try ReportCharts.financial(invalid, metric: "paid") }
     }
-    @Test func salesProceedsRetainExactAmountsAndLeaveIncompleteSourceDetailsUnknown() throws {
+    @Test func salesProceedsRetainKnownAmountsAndMarkIncompletePeriods() throws {
         let value = try fixture(), account = value["accountId"]!.text!, app = value["appId"]!.text!
         for dataset in try items(value["sales"]) {
             let records = try JSONDecoder().decode([SalesRecord].self, from: dataset["records"]!.data)
@@ -142,14 +142,19 @@ import Testing
                 let chart = try ReportCharts.salesProceeds(periods, currency: currency)[0]
                 for point in chart.points {
                     let period = try #require(periods.first { $0.beginDate == point.start && $0.endDate == point.end })
-                    if !period.moneyComplete || !period.productsComplete { #expect(point.value == nil && point.exactLabel == nil) }
-                    else {
-                        let amount = try SalesPresentation.analyze([period]).proceeds.first { $0.currency == currency }
-                        #expect(point.exactLabel == amount.map { $0.amount + " " + currency })
-                        if amount == nil { #expect(point.value == 0) }
-                    }
+                    let complete = period.moneyComplete && period.productsComplete
+                    let amount = try SalesPresentation.analyze([period]).proceeds.first { $0.currency == currency }
+                    #expect(point.exactLabel == amount.map { $0.amount + " " + currency + (complete ? "" : " · Partial") })
+                    if amount == nil { #expect(point.value == (complete ? 0 : nil)) }
+                    else { #expect(point.value == amount.flatMap { Double($0.amount) }) }
                 }
             }
         }
+    }
+    @Test func allSelectedCurrenciesAndAnEmptySelectionAreBothExplicit() {
+        let currencies = ["CAD", "DKK", "EUR", "GBP", "USD"]
+        let all = ChartMeasures.selection(currencies), none = ChartMeasures.selection([])
+        #expect(ChartMeasures.chosen(all, allowed: currencies, fallback: ["USD"], maximum: currencies.count) == currencies)
+        #expect(ChartMeasures.chosen(none, allowed: currencies, fallback: ["USD"], maximum: currencies.count).isEmpty)
     }
 }

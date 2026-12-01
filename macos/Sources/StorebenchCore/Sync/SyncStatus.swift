@@ -43,6 +43,10 @@ extension AppSync {
     static func newer(_ value: String, than baseline: String) -> Bool { date(value).map { $0 >= (date(baseline) ?? .distantFuture) } ?? false }
     static let setupCodes: Set<String> = ["SB-SYNC-CONNECTION", "SB-SYNC-FISCAL-PERIOD", "SB-ANALYTICS-SETUP", "SB-ANALYTICS-INACTIVE"]
     static let waitingCodes: Set<String> = ["SB-ANALYTICS-SETUP", "SB-ANALYTICS-INACTIVE", "SB-ANALYTICS-NO-INSTANCES", "SB-ANALYTICS-PERIOD", "SB-ANALYTICS-REPORT-MISSING", "SB-ANALYTICS-SEGMENTS-PENDING", "SB-REPORT-UNAVAILABLE", "SB-SYNC-CONNECTION", "SB-SYNC-BUSY", "SB-SYNC-FISCAL-PERIOD"]
+    static func reportState(code: String, dated: Bool = true) -> SyncItem.State {
+        if dated, ["SB-ANALYTICS-NO-INSTANCES", "SB-ANALYTICS-SEGMENTS-PENDING"].contains(code) { return .waiting }
+        return waitingCodes.contains(code) ? .attention : .failed
+    }
     static func failure(_ error: Error, key: String? = nil, checkedAt: String? = nil) -> SyncItem {
         let code: String
         if (error as? SalesFailure) == .noConnection { code = "SB-SYNC-CONNECTION" }
@@ -63,34 +67,43 @@ extension AppSync {
             default: code = key == "pricing" ? "SB-SYNC-PRICING" : "SB-SYNC-STATUS"
             }
         }
-        return SyncItem(key: key ?? "material", state: waitingCodes.contains(code) ? .attention : .failed, detail: ReportingMessages.message(code), checkedAt: checkedAt, code: code)
+        return SyncItem(key: key ?? "material", state: reportState(code: code, dated: checkedAt != nil), detail: ReportingMessages.message(code), checkedAt: checkedAt, code: code)
     }
     /// Unavailable days stay unknown, including Apple's ordinary publishing delay.
-    public static func salesItem(_ result: SalesDownloadJob.Result, checkedAt: String) -> SyncItem {
-        let now = date(checkedAt) ?? .distantPast
-        let pending = result.unavailableDays.filter { day in
-            guard let status = try? SalesCalendar.availability(day, now: now) else { return false }
-            return status != .missing
-        }
-        let missing = result.unavailableDays.count - pending.count, noApp = result.noAppRowsDays.count, quiet = result.noSalesDays.count
+    public static func salesItem(_ result: SalesDownloadJob.Result, checkedAt: String, now: Date? = nil) -> SyncItem {
+        let now = now ?? date(checkedAt) ?? .distantPast
+        let failed = Set(result.failedDays)
+        let pending = result.unavailableDays.filter { !failed.contains($0) && SalesCalendar.awaitsPublication($0, now: now) }
+        let missing = result.unavailableDays.count - pending.count - failed.count, noApp = result.noAppRowsDays.count, quiet = result.noSalesDays.count
         var facts = ["\(result.periods) \(result.periods == 1 ? "day" : "days") with sales"]
         if quiet > 0 { facts.append("\(quiet) without sales") }; if noApp > 0 { facts.append("\(noApp) unattributed") }
         if missing > 0 { facts.append("\(missing) not available") }
+        if !failed.isEmpty { facts.append("\(failed.count) failed \(failed.count == 1 ? "download" : "downloads")") }
         if !pending.isEmpty {
             let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-            facts.append(pending.map { day in months[Int(day.dropFirst(5).prefix(2))! - 1] + " " + String(Int(day.suffix(2))!) }.joined(separator: ", ") + " not published by Apple yet")
+            facts.append(pending.map { day in months[Int(day.dropFirst(5).prefix(2))! - 1] + " " + String(Int(day.suffix(2))!) }.joined(separator: ", ") + " awaiting Apple")
         }
         var notes: [String] = []
         if noApp > 0 { notes.append("Some reports could not be matched to this app. Import the app information so in-app purchases can be attributed.") }
         if missing > 0 { notes.append("Apple has not delivered every older report; those days are retried on the next sync.") }
-        if !pending.isEmpty && missing == 0 { notes.append("Apple publishes each day's report the next morning, around 05:30–07:30 Pacific Time; the next sync after that downloads it.") }
-        return SyncItem(key: "sales", state: result.unavailableDays.isEmpty && noApp == 0 ? .synced : .partial, detail: facts.joined(separator: " · ") + "." + (notes.isEmpty ? "" : " " + notes.joined(separator: " ")), checkedAt: checkedAt,
+        if !failed.isEmpty { notes.append("A temporary connection or service issue prevented some downloads. Sync again to retry those dates.") }
+        if !pending.isEmpty { notes.append("Apple generally publishes by 8 a.m. Pacific Time the next day. Delivery can take longer.") }
+        let state: SyncItem.State = missing > 0 || noApp > 0 || !failed.isEmpty ? .partial : pending.isEmpty ? .synced : .waiting
+        return SyncItem(key: "sales", state: state, detail: facts.joined(separator: " · ") + "." + (notes.isEmpty ? "" : " " + notes.joined(separator: " ")), checkedAt: checkedAt,
                         code: missing > 0 ? "SB-REPORT-UNAVAILABLE" : noApp > 0 ? "SB-SYNC-SALES-NO-ROWS" : nil)
     }
     public static func analyticsItem(_ result: AnalyticsSyncResult, checkedAt: String, days: Int) -> SyncItem {
         let unavailable = max(result.unavailableDays.count, days - result.instances), changes = result.changes
-        let detail = "\(result.instances) report instances checked · \(changes.added) added · \(changes.replaced) replaced · \(changes.unchanged + changes.older) retained · \(result.reusedInstances) reused · \(result.noAppInstances) without app rows" + (unavailable > 0 ? " · \(unavailable) processing dates not available" : "") + ". Missing activity is not zero."
-        return SyncItem(key: "downloads", state: result.noAppInstances > 0 || unavailable > 0 ? .partial : .synced, detail: detail, checkedAt: checkedAt)
+        let instances = "\(result.instances) report instances checked · \(changes.added) added · \(changes.replaced) replaced · \(changes.unchanged + changes.older) retained · \(result.reusedInstances) reused · \(result.noAppInstances) without app rows" + (unavailable > 0 ? " · \(unavailable) processing dates not available" : "")
+        let detail = [result.activityCoverage?.label, instances].compactMap { $0 }.joined(separator: ". ") + ". Missing activity is not zero."
+        let complete = result.noAppInstances == 0 && unavailable == 0 && result.activityCoverage?.complete != false
+        let today = date(checkedAt).map(PeriodDates.text).flatMap(PeriodDates.number)
+        let recent = unavailable == result.unavailableDays.count && result.unavailableDays.allSatisfy { date in
+            guard let today, let day = PeriodDates.number(date) else { return false }
+            return (today - 1...today).contains(day)
+        }
+        let pending = recent && result.noAppInstances == 0 && result.activityCoverage?.missing == 0
+        return SyncItem(key: "downloads", state: complete ? .synced : pending ? .waiting : .partial, detail: detail, checkedAt: checkedAt)
     }
 }
 
@@ -136,7 +149,8 @@ extension WorkspaceSession {
             return SyncItem(key: "finance", state: .attention, detail: ReportingMessages.message("SB-FINANCE-REVIEW"), checkedAt: job.updatedAt, code: "SB-FINANCE-REVIEW", reviewId: reviewId, unavailable: job.result?.unavailable.count)
         }
         guard let result = job.result else { return nil }
-        return SyncItem(key: "finance", state: .partial, detail: "\(result.unavailable.count) fiscal periods unavailable · \(result.noApp.count) without app rows. Existing reports are kept.", checkedAt: job.updatedAt, code: result.unavailable.isEmpty ? nil : "SB-REPORT-UNAVAILABLE", unavailable: result.unavailable.count)
+        let awaiting = result.noApp.isEmpty && !result.unavailable.isEmpty
+        return SyncItem(key: "finance", state: awaiting ? .waiting : .partial, detail: "\(result.unavailable.count) fiscal periods unavailable · \(result.noApp.count) without app rows. Coverage remains unknown.", checkedAt: job.updatedAt, unavailable: result.unavailable.count)
     }
     func syncSourceItems(account: Account, appId: String, now: Date) throws -> [(item: SyncItem, startedAt: String)] {
         var results: [(SyncItem, String)] = []
@@ -149,7 +163,7 @@ extension WorkspaceSession {
             let item: SyncItem?
             switch state {
             case "running", "cancelling": item = SyncItem(key: key, state: .running, detail: "Downloading this source. Saved data is kept.", checkedAt: updated)
-            case "failed": let code = code ?? "SB-SYNC-STATUS"; item = SyncItem(key: key, state: AppSync.waitingCodes.contains(code) ? .attention : .failed, detail: ReportingMessages.message(code), checkedAt: updated, code: code)
+            case "failed": let code = code ?? "SB-SYNC-STATUS"; item = SyncItem(key: key, state: AppSync.reportState(code: code), detail: ReportingMessages.message(code), checkedAt: updated, code: code)
             case "cancelled": item = SyncItem(key: key, state: .attention, detail: "Download cancelled. Previously saved data is kept.", checkedAt: updated)
             default: item = nil
             }
@@ -159,8 +173,15 @@ extension WorkspaceSession {
            try storeAccess({ try committedImport(accountId: account.id, appId: appId, revisionId: id, store: $0) }) != nil {
             results.append((SyncItem(key: "material", state: .synced, detail: "Downloaded Apple's app details, versions, languages and media into a local snapshot. Local drafts were kept; no local version or edit was sent to Apple.", checkedAt: job.updatedAt, revisionId: id), job.startedAt))
         }
-        if let job = try salesDownloadJob(account: account, appId: appId, now: now), !other("sales", id: job.id, state: job.state.rawValue, started: job.startedAt, updated: job.updatedAt, code: job.code), let result = job.result {
-            results.append((AppSync.salesItem(result, checkedAt: job.updatedAt), job.startedAt))
+        if let job = try salesDownloadJob(account: account, appId: appId, now: now) {
+            if let result = job.result {
+                results.append((AppSync.salesItem(result, checkedAt: job.updatedAt, now: now), job.startedAt))
+            } else if job.code == "SB-REPORT-UNAVAILABLE", job.unavailable == job.total {
+                let unavailable = SalesSyncResult(unavailableDays: job.selection.days)
+                results.append((AppSync.salesItem(.init(value: unavailable, periods: 0), checkedAt: job.updatedAt, now: now), job.startedAt))
+            } else {
+                _ = other("sales", id: job.id, state: job.state.rawValue, started: job.startedAt, updated: job.updatedAt, code: job.code)
+            }
         }
         let analyticsJobs = try analyticsJobRecords(account: account, appId: appId)
         for kind in ["downloads", "engagement"] {
@@ -262,7 +283,7 @@ extension WorkspaceSession {
             }
             for next in setup {
                 let index = value!.items.firstIndex { $0.key == next.key }!, current = value!.items[index]
-                if [.synced, .partial].contains(current.state) || current.state == .failed && !AppSync.setupCodes.contains(current.code ?? "") || current.state == .attention && current.code != nil && !AppSync.setupCodes.contains(current.code!) { continue }
+                if [.synced, .partial, .waiting].contains(current.state) || current.state == .failed && !AppSync.setupCodes.contains(current.code ?? "") || current.state == .attention && current.code != nil && !AppSync.setupCodes.contains(current.code!) { continue }
                 if let time = current.checkedAt, !AppSync.newer(next.checkedAt!, than: time) { continue }
                 if current.checkedAt == nil, job != nil, !AppSync.newer(next.checkedAt!, than: value!.startedAt) { continue }
                 value!.items[index] = next

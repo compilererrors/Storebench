@@ -30,6 +30,8 @@ Storebench saves each listing revision you import for each app, together with do
 
 In **ASO Progress**, choose a language and the listing fields you want to compare. Overlay up to four report measures on the same graph: impressions, App Store product page views, Get taps, first-time downloads or purchases, including search-specific measures where available. Use the indexed scale to compare measures with different sizes, draw the graph as lines, bars or areas, and pick the dates with 7, 30 or 90 days, 6 months, 1 year, this year, all saved dates or your own range. Markers show where a changed released listing was first observed at a sync, colored by what changed: keywords, name or subtitle, screenshots or other text. Add your own dated notes, such as a campaign or a price change, and they appear on the same graph. Click a marker to open that version or note.
 
+Turn on **Compare Previous Period** for a date range to overlay the immediately preceding period of the same length. The dashed lines use the same colors as the selected measures. Both periods use the selected period's average for the indexed scale. Inspect a point to read its original value and the previous report's dates. Missing activity leaves a gap. The open chart reads newly saved reports while keeping your choices.
+
 Select a change to read the old and new text and compare the same number of days before and after it. For example, compare seven days around a keyword update, then inspect the next update on the same timeline. This helps you decide what to try next from your own saved history.
 
 The comparison shows observed changes, not proof that an ASO edit caused them. Other listing updates and your notes in the same window are identified, whichever language or field you are viewing. Missing reports stay missing, and the observed date is not a verified publication time. History builds from the listings and reports you import; text from before your first saved snapshot cannot be reconstructed.
@@ -132,11 +134,13 @@ Changes to TestFlight settings, group access, tester assignments and Beta App Re
 
 ## Reports and sync
 
-Read **Sales and Trends**, **Analytics**, **Financial Reports** and **Ratings and Reviews**. Sales and Finance can use the API connection or a separately configured Reporter token. Reporter downloads use HTTPS directly.
+Read **Sales and Trends**, **Analytics**, **Financial Reports** and **Ratings and Reviews**. The App Store Connect key saved in **Settings → Accounts** is reused for the sources its role can access. Choose **Set Up Reports…** on the account and save your vendor number once to use its Team API key for Sales and Trends and Financial Reports across its apps. You can also connect Apple Reporter and choose which saved connection Sync uses.
 
-Sync downloads data and keeps saved drafts. It shows incomplete sources separately so a partial download is not presented as a complete sync. Missing reports and unverified values remain unknown. An explicit, validated day without sales is recorded separately from a report Apple has not delivered.
+Sync downloads data and keeps saved drafts. **Sync All Apps** in Overview and **Sync New Data** on an app's page track the same per-app results. Sales days and financial periods download in small parallel batches. Analytics asks Apple for the selected processing dates and checks earlier report requests for gaps. Daily Analytics shows activity days saved, preliminary days and gaps alongside the report instances checked. Missing reports and unverified values remain unknown. An explicit, validated day without sales is recorded separately from a report Apple has not delivered.
 
-Sales, Analytics and ASO views share the same date choices: 7, 30 or 90 days, 6 months, 1 year, this year, all saved dates or your own range. Sales analysis shows report coverage, original currencies, trends and country totals. Analytics and ASO views help compare reported activity with recorded changes while retaining coverage and source information. Generating Analytics reports at Apple requires an approved review. Financial downloads have a separate local review before replacing saved reports.
+Sales, Analytics and ASO views share date choices from short ranges through all saved dates and custom ranges. Country Sales shows its Pacific reporting dates and coverage. Filters and chart choices for Sales, Analytics and Financial Reports are remembered for each app. Recent Sales reports awaiting Apple have a separate waiting status. Daily Sales reports generally arrive by 8 a.m. Pacific Time the next day.
+
+Sales shows reported proceeds in the original currencies and a reference estimate in your display currency. Charts show known amounts from incomplete periods with a Partial label in the period details. Choose all currencies or clear the selection. Analytics and ASO views retain activity dates and coverage. Generating Analytics reports at Apple requires an approved review. Financial downloads have a separate local review before replacing saved reports.
 
 ## Keyword ideas
 
@@ -217,7 +221,7 @@ Preview the countries together, rounded to Apple's available price points.
 
 Follow listing changes on the report timeline, then compare the same number of days before and after an update.
 
-![ASO timeline with listing-change markers, a campaign note and four report measures on an indexed scale](docs/images/aso-progress.png)
+![ASO timeline with listing-change markers and the previous period drawn as dashed lines on the indexed chart](docs/images/aso-progress.png)
 
 ![Saved listing revisions with changes in report measures over equal periods before and after each update](docs/images/storebench.png)
 

@@ -35,12 +35,15 @@ public enum AsoComparison {
     }
     public static func points(_ metric: String, analytics: [AnalyticsPeriod], sales: [SalesPresentation.Period]) -> [AsoPoint] {
         if metric == "paid" { return sales.filter { $0.beginDate == $0.endDate }.map { AsoPoint(date: $0.beginDate, value: $0.rows.reduce(0) { $0 + Double($1.paid) }) }.sorted { $0.date < $1.date } }
+        return dailyAnalyticsPeriods(analytics, metric: metric).map { AsoPoint(date: $0.date, value: $0.total(metric)) }
+    }
+    static func dailyAnalyticsPeriods(_ analytics: [AnalyticsPeriod], metric: String) -> [AnalyticsPeriod] {
         var chosen: [String: AnalyticsPeriod] = [:]
         for period in analytics where period.kind == (metric == "first" ? "downloads" : "engagement") && period.granularity == "DAILY" && period.date == period.endDate {
             if let prior = chosen[period.date], prior.level == "standard" || period.level != "standard" { continue }
             chosen[period.date] = period
         }
-        return chosen.values.map { period in AsoPoint(date: period.date, value: period.facts.filter { $0.metric == metric }.reduce(0) { $0 + $1.count }) }.sorted { $0.date < $1.date }
+        return chosen.values.sorted { $0.date < $1.date }
     }
     public struct Side: Sendable {
         public let saved: Int, total: Double?

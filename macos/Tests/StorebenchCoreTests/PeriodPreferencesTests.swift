@@ -10,6 +10,23 @@ import Testing
         return try #require(PeriodKey(rawValue: name))
     }
 
+    @Test func reportViewOptionsMergeByFieldAndReopenInTheSameAppOnly() async throws {
+        let (session, account, root) = try await SalesJobTests().session()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let second = try WorkspaceSession(workspace: Workspace(root: root), vault: await session.vault)
+        let sales = CollectionViewPreferences.key([account.id, "1000000001", "sales"]),
+            other = CollectionViewPreferences.key([account.id, "1000000002", "sales"])
+        let initial = Data(#"{"range":"all","currency":"USD"}"#.utf8)
+        async let filter: Void = session.saveReportViewChoices(sales, previous: initial, value: Data(#"{"range":"7","currency":"USD"}"#.utf8))
+        async let chart: Void = second.saveReportViewChoices(sales, previous: initial, value: Data(#"{"range":"all","currency":"EUR"}"#.utf8))
+        _ = try await (filter, chart)
+        let reopened = try WorkspaceSession(workspace: Workspace(root: root), vault: await session.vault)
+        let data = try #require(try await reopened.reportViewChoices(sales))
+        let saved = try JSONText.parse(data)
+        #expect(saved["range"] == .string("7") && saved["currency"] == .string("EUR"))
+        #expect(try await reopened.reportViewChoices(other) == nil)
+    }
+
     @Test func normalizationAndAllNineInitialChoicesMatchTheWeb() throws {
         let fixture = try fixtures()
         for item in WorkspaceSession.items(fixture["preferences"]) {

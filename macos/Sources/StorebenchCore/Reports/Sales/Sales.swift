@@ -1,5 +1,4 @@
 import Foundation
-import zlib
 
 /// Fixed validation messages from the Summary Sales parser; never values from a report.
 public enum SalesFailure: Error, Equatable {
@@ -56,27 +55,10 @@ public enum SalesReports {
 
     /// Expands a gzip download (at most `limit` bytes, 8 MB for sales) or returns plain bytes.
     static func gunzip(_ data: Data, limit: Int = 8_000_000) throws -> Data {
-        guard data.count > 2, data[data.startIndex] == 0x1f, data[data.startIndex + 1] == 0x8b else { return data }
-        var stream = z_stream(), output = Data(), buffer = [UInt8](repeating: 0, count: 64 * 1024)
-        guard inflateInit2_(&stream, MAX_WBITS + 16, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK else { throw SalesFailure.decode }
-        defer { inflateEnd(&stream) }
-        var input = [UInt8](data)
-        let status: Int32 = input.withUnsafeMutableBufferPointer { source in
-            stream.next_in = source.baseAddress; stream.avail_in = uInt(source.count)
-            var result = Z_OK
-            while result == Z_OK {
-                result = buffer.withUnsafeMutableBufferPointer { target in
-                    stream.next_out = target.baseAddress; stream.avail_out = uInt(target.count)
-                    let code = inflate(&stream, Z_NO_FLUSH)
-                    output.append(target.baseAddress!, count: target.count - Int(stream.avail_out))
-                    return code
-                }
-                if output.count > limit { return Z_BUF_ERROR }
-            }
-            return result
-        }
-        guard status == Z_STREAM_END else { throw output.count > limit ? SalesFailure.size : SalesFailure.decode }
-        return output
+        do { return try ReportFiles.unpack(data, limit: limit) }
+        catch ReportFiles.Failure.size { throw SalesFailure.size }
+        catch is CancellationError { throw CancellationError() }
+        catch { throw SalesFailure.decode }
     }
 
     static func reportDate(_ text: String) throws -> String {
@@ -161,9 +143,8 @@ public enum SalesReports {
     public static func parseDay(_ bytes: Data, appId: String, accountId: String, day: String, importedAt: String, appSku: String?, scope: ProductScope?) throws -> SalesRecord? {
         // Reports arrive gzip compressed; Apple can also send the same text uncompressed.
         let raw: Data
-        do { raw = ReporterClient.isGzip(bytes) ? try gunzip(bytes) : bytes }
+        do { raw = try gunzip(bytes) }
         catch SalesFailure.decode { ReplyDiagnostics.record(.salesReport, "gzip data that could not be decompressed"); throw SalesFailure.decode }
-        guard raw.count <= 8_000_000 else { throw SalesFailure.size }
         guard let text = String(data: raw, encoding: .utf8) else { ReplyDiagnostics.record(.salesReport, "report text that is not UTF-8"); throw SalesFailure.decode }
         do { return try parsedDay(text, appId: appId, accountId: accountId, day: day, importedAt: importedAt, appSku: appSku, scope: scope) }
         catch SalesFailure.validation(let rule) { ReplyDiagnostics.record(.salesReport, rule); throw SalesFailure.validation(rule) }

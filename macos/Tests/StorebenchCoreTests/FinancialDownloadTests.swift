@@ -141,14 +141,14 @@ import Testing
         #expect(StubProtocol.requests(host).count == 1)
     }
 
-    @Test func missingAndUnattributedFinancePeriodsStayPartialWithoutInventedRows() async throws {
+    @Test func unavailableFinanceWaitsAndUnattributableFinanceStaysPartial() async throws {
         let (session, account, root) = try await FinanceSyncTests().session(); defer { try? FileManager.default.removeItem(at: root) }
         let baseline = try await session.savedFinancialFiles(account: account, appId: "1000000001")
         for (noApp, unavailable) in [(["2026-04"], []), ([], ["2026-04"])] {
             let result = FinancialDownload(id: UUID(), accountId: account.id, appId: "1000000001", region: "ZZ", reports: [], noApp: noApp, unavailable: unavailable,
                 changes: [], revision: baseline.revision, account: account, expiresAt: Date().addingTimeInterval(86_400))
             let status = AppSync.financialStatus(result)
-            #expect(status.state == .partial && status.detail.contains("unknown"))
+            #expect(status.state == (unavailable.isEmpty ? .partial : .waiting) && status.detail.contains("unknown"))
             #expect(try await session.financialReports(accountId: account.id, appId: "1000000001").isEmpty)
         }
     }

@@ -195,7 +195,8 @@ public struct AnalyticsDownloadJob: Identifiable, Equatable, Sendable, Persisten
                 ("noAppInstances", .number(Double(result.noAppInstances))), ("added", .number(Double(changes.added))), ("replaced", .number(Double(changes.replaced))),
                 ("unchanged", .number(Double(changes.unchanged))), ("older", .number(Double(changes.older)))]
                 + (result.reusedInstances > 0 ? [("reusedInstances", JSONText.number(Double(result.reusedInstances)))] : [])
-                + (result.unavailableDays.isEmpty ? [] : [("unavailableProcessingDates", JSONText.array(result.unavailableDays.map(JSONText.string)))]))))
+                + (result.unavailableDays.isEmpty ? [] : [("unavailableProcessingDates", JSONText.array(result.unavailableDays.map(JSONText.string)))])
+                + (result.activityCoverage.map { [("activityCoverage", $0.json)] } ?? []))))
         }
         if let code { fields += [("code", .string(code)), ("error", .string(ReportingMessages.message(code)))] }
         return .object(fields)
@@ -227,6 +228,12 @@ public struct AnalyticsDownloadJob: Identifiable, Equatable, Sendable, Persisten
                 let wanted = Set(selection.processingDays)
                 value.unavailableDays = try days.map { day in guard let text = day.text, wanted.contains(text) else { throw ReportJobFailure.status }; return text }
                 guard Set(value.unavailableDays).count == value.unavailableDays.count else { throw ReportJobFailure.status }
+            }
+            if let raw = data["activityCoverage"] {
+                guard selection.granularity == "DAILY", let range = AnalyticsDailyCoverage.range(endingAt: selection.endDate, days: selection.days) else {
+                    throw ReportJobFailure.status
+                }
+                value.activityCoverage = try AnalyticsDailyCoverage(raw, range: range)
             }
             value.reusedInstances = reused; result = value
         } else { result = nil }

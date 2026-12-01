@@ -10,7 +10,7 @@ struct ReportingSetupView: View {
     @State private var focusedRequest: UUID?
     private enum ConnectionField: Hashable { case vendor, token }
     @FocusState private var focused: ConnectionField?
-    let account: Account, app: Account.App, session: WorkspaceSession?
+    let account: Account, appId: String?, session: WorkspaceSession?
     @Binding var source: ReportingSource
     let disabled: Bool, onReady: (Bool) -> Void, onBusy: (Bool) -> Void
     var onUseFile: (() -> Void)? = nil
@@ -36,14 +36,13 @@ struct ReportingSetupView: View {
     }
     private var connectionFocusReady: Bool {
         guard let action = recoveryIntent?.action, action.target.opensConnection,
-              let scope = try? RecoveryGuidance.Scope(accountId: account.id, appId: app.id) else { return false }
+              let appId, let scope = try? RecoveryGuidance.Scope(accountId: account.id, appId: appId) else { return false }
         return toolsExpanded && !disabled && !working && baseline != nil && ReportNavigation.Tools.requested(action, current: scope, area: action.target.area)
     }
     private var connected: ReportingConnection.Reporter? { replacing ? nil : baseline?.connection?.reporter }
+    private var syncSource: ReportingSource? { baseline?.connection?.source(for: account) }
     var body: some View {
-        Card(title: "Reporting Connection", subtitle: connected != nil || (source == .api && !savedVendor.isEmpty)
-             ? "Sales and Finance downloads use this connection."
-             : "Connect to download Sales and Finance reports.",
+        Card(title: "Reporting Connection", subtitle: "Shared by Sales and Trends and Financial Reports for this account.",
              help: "reporter", actions: connectionMenu) {
             if account.keyType == "team" {
                 StorebenchChoicePicker("Report source", selection: $source, options: [(ReportingSource.reporter, "Apple Reporter"), (.api, "App Store Connect API · team key")])
@@ -56,8 +55,10 @@ struct ReportingSetupView: View {
                             .info("In App Store Connect, click Reports at the top of the page. Your vendor number is at the top left, under your legal entity name.")
                             .focused($focused, equals: .vendor).storebenchWorking(disabled || working)
                     } actions: {
-                        if vendor != savedVendor && ReportingConnection.validVendor(vendor.trimmingCharacters(in: .whitespacesAndNewlines)) {
-                            Button("Save Vendor Number") { if !disabled, !working { operation = Task { await saveVendor() } } }.storebenchWorking(disabled || working)
+                        if (vendor != savedVendor || syncSource != .api) && ReportingConnection.validVendor(vendor.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                            Button(vendor == savedVendor ? "Use API for Sync" : "Save Vendor Number") { if !disabled, !working { operation = Task { await saveVendor() } } }
+                                .help("Use this account's saved Team API key and vendor number for Sales and Trends and Financial Reports.")
+                                .storebenchWorking(disabled || working)
                         }
                     }
                 }
@@ -73,6 +74,9 @@ struct ReportingSetupView: View {
             StorebenchFeedback(text: status, height: 68)
             RecoveryActions(code: issueCode)
             StorebenchFormFooter {
+                if source == .reporter && connected != nil && syncSource == .api {
+                    Button("Use Reporter for Sync") { if !disabled, !working { operation = Task { await selectReporter() } } }.storebenchWorking(disabled || working)
+                }
                 if issueCode != nil, !working, session != nil { Button("Try Again") { if !disabled { operation = Task { await retry() } } }.storebenchWorking(disabled) }
                 Button("Read Connection") {
                     if EditorProtection.confirm(working ? .wait : dirty ? .confirmDiscard : .ready) { replacing = false; operation = Task { await load(reset: true) } }
@@ -96,7 +100,7 @@ struct ReportingSetupView: View {
             }
             .onChange(of: source) { onReady(ready) }
             .onChange(of: vendor) { onReady(ready) }
-            .task(id: "\(account.id):\(app.id)") {
+            .task(id: "\(account.id):\(appId ?? "")") {
                 contextId = UUID(); operation?.cancel(); operation = nil; working = false
                 baseline = nil; token = ""; vendor = ""; savedVendor = ""; replacing = false; clearChoices()
                 await load(reset: true)
@@ -154,10 +158,15 @@ struct ReportingSetupView: View {
         setWorking(true); defer { if contextId == context { setWorking(false) } }
         if reset { token = ""; clearChoices() }
         do {
-            let value = try await session.reportingConnection(account: account, appId: app.id)
+            let value = try await session.reportingConnection(account: account, appId: appId)
             try Task.checkCancellation(); guard contextId == context else { return }
-            if baseline == nil { source = value.connection?.reporter != nil || account.keyType == "individual" ? .reporter : .api }
-            accept(value); issueCode = nil; status = value.connection == nil ? "Choose a reporting source and connect." : "Saved reporting connection read."
+            if baseline == nil { source = value.connection?.source(for: account) ?? (account.keyType == "team" ? .api : .reporter) }
+            accept(value); issueCode = nil
+            switch syncSource {
+            case .api: status = "Sync uses this account's Team API key and vendor number."
+            case .reporter: status = "Sync uses this account's Reporter connection."
+            case nil: status = "Choose a reporting source and connect."
+            }
         } catch { if contextId == context, !Task.isCancelled { baseline = nil; issueCode = RecoveryIssue.reporter(error); status = reportingSetupMessage(error) } }
     }
     private func connect() async {
@@ -165,12 +174,12 @@ struct ReportingSetupView: View {
         let context = contextId
         setWorking(true); defer { if contextId == context { setWorking(false) } }
         do {
-            let result = try await session.connectReporter(account: account, appId: app.id, token: token, baseline: baseline, selectedAccount: selectedAccount, selectedVendor: selectedVendor, writer: writer)
+            let result = try await session.connectReporter(account: account, appId: appId, token: token, baseline: baseline, selectedAccount: selectedAccount, selectedVendor: selectedVendor, writer: writer)
             try Task.checkCancellation(); guard contextId == context else { return }
             switch result {
-            case .chooseAccount(let choices): accounts = choices; selectedAccount = ""; vendors = []; selectedVendor = ""; issueCode = nil; status = "Choose the reporting account that owns this app, then continue."
-            case .chooseVendor(let choices, let number, let choicesVendors): accounts = choices; selectedAccount = number; vendors = choicesVendors; selectedVendor = ""; issueCode = nil; status = "Choose the reporting vendor for this app, then connect."
-            case .connected(let value): token = ""; replacing = false; clearChoices(); accept(value); issueCode = nil; status = "Reporter connected. Choose a report period and download."
+            case .chooseAccount(let choices): accounts = choices; selectedAccount = ""; vendors = []; selectedVendor = ""; issueCode = nil; status = "Choose the reporting account to use for downloads, then continue."
+            case .chooseVendor(let choices, let number, let choicesVendors): accounts = choices; selectedAccount = number; vendors = choicesVendors; selectedVendor = ""; issueCode = nil; status = "Choose the reporting vendor to use for downloads, then connect."
+            case .connected(let value): token = ""; replacing = false; clearChoices(); accept(value); issueCode = nil; status = "Reporter is connected and ready for sync."
             }
         } catch { if contextId == context, !Task.isCancelled { issueCode = RecoveryIssue.reporter(error); status = reportingSetupMessage(error) } }
     }
@@ -179,9 +188,19 @@ struct ReportingSetupView: View {
         let context = contextId
         setWorking(true); defer { if contextId == context { setWorking(false) } }
         do {
-            let value = try await session.saveApiReportingVendor(account: account, appId: app.id, vendorNumber: vendor, baseline: baseline)
+            let value = try await session.saveApiReportingVendor(account: account, appId: appId, vendorNumber: vendor, baseline: baseline)
             try Task.checkCancellation(); guard contextId == context else { return }
-            accept(value); issueCode = nil; status = "Vendor number saved for team API downloads."
+            accept(value); issueCode = nil; status = "Sync uses this account's Team API key and vendor number."
+        } catch { if contextId == context, !Task.isCancelled { issueCode = RecoveryIssue.reporter(error); status = reportingSetupMessage(error) } }
+    }
+    private func selectReporter() async {
+        guard !working, let session, let baseline else { return }
+        let context = contextId
+        setWorking(true); defer { if contextId == context { setWorking(false) } }
+        do {
+            let value = try await session.useReporterForSync(account: account, appId: appId, baseline: baseline)
+            try Task.checkCancellation(); guard contextId == context else { return }
+            accept(value); issueCode = nil; status = "Sync uses this account's Reporter connection."
         } catch { if contextId == context, !Task.isCancelled { issueCode = RecoveryIssue.reporter(error); status = reportingSetupMessage(error) } }
     }
     private func disconnect() async {
@@ -189,7 +208,7 @@ struct ReportingSetupView: View {
         let context = contextId
         setWorking(true); defer { if contextId == context { setWorking(false) } }
         do {
-            let value = try await session.disconnectReporter(account: account, appId: app.id, baseline: baseline, writer: writer)
+            let value = try await session.disconnectReporter(account: account, appId: appId, baseline: baseline, writer: writer)
             try Task.checkCancellation(); guard contextId == context else { return }
             accept(value); issueCode = nil; status = "Reporter disconnected. Saved reports remain available."
         } catch { if contextId == context, !Task.isCancelled { issueCode = RecoveryIssue.reporter(error); status = reportingSetupMessage(error) } }

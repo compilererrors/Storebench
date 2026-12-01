@@ -17,6 +17,13 @@ public enum ReporterSetupFailure: Error, Equatable {
 public struct ReportingConnection: Equatable, Sendable {
     public let accountId, vendorNumber: String
     public let reporter: Reporter?
+    private let preferredSource: ReportingSource?
+
+    public func source(for account: Account) -> ReportingSource? {
+        guard account.id == accountId else { return nil }
+        if account.keyType == "team", Self.validVendor(vendorNumber), preferredSource == .api || reporter == nil { return .api }
+        return reporter == nil ? nil : .reporter
+    }
     public struct Reporter: Equatable, Sendable {
         public let accountNumber, vendorNumber, connectedAt: String
         let credentialId: String
@@ -25,7 +32,7 @@ public struct ReportingConnection: Equatable, Sendable {
     static func validAccount(_ value: String) -> Bool { value.range(of: #"^[A-Za-z0-9_-]{1,128}\z"#, options: .regularExpression) != nil }
     public static func validVendor(_ value: String) -> Bool { value.range(of: #"^[0-9]{6,20}\z"#, options: .regularExpression) != nil }
     public init(json: JSONText) throws {
-        guard case .object(let fields) = json, fields.allSatisfy({ ["schemaVersion", "accountId", "vendorNumber", "reporter"].contains($0.0) }),
+        guard case .object(let fields) = json, fields.allSatisfy({ ["schemaVersion", "accountId", "vendorNumber", "reporter", "preferredSource"].contains($0.0) }),
               json["schemaVersion"] == .number(1), let account = json["accountId"]?.text, Self.validAccount(account),
               let vendor = json["vendorNumber"]?.text, Self.validVendor(vendor) else { throw ReporterSetupFailure.invalid }
         accountId = account; vendorNumber = vendor
@@ -37,11 +44,20 @@ public struct ReportingConnection: Equatable, Sendable {
                   (try? CustomerReview.isoDate(date)) != nil else { throw ReporterSetupFailure.invalid }
             reporter = Reporter(accountNumber: account, vendorNumber: vendor, connectedAt: date, credentialId: credential)
         } else { reporter = nil }
+        if let value = json["preferredSource"] {
+            guard value == .string("api") else { throw ReporterSetupFailure.invalid }
+            preferredSource = .api
+        } else { preferredSource = nil }
     }
-    init(accountId: String, vendorNumber: String, reporter: Reporter?) { self.accountId = accountId; self.vendorNumber = vendorNumber; self.reporter = reporter }
+    init(accountId: String, vendorNumber: String, reporter: Reporter?, prefersAPI: Bool = false) {
+        self.accountId = accountId; self.vendorNumber = vendorNumber; self.reporter = reporter
+        self.preferredSource = prefersAPI ? .api : nil
+    }
     public var json: JSONText {
         var fields: [(String, JSONText)] = [("schemaVersion", .number(1)), ("accountId", .string(accountId)), ("vendorNumber", .string(vendorNumber))]
-        if let reporter { fields.append(("reporter", reporter.json)) }; return .object(fields)
+        if let reporter { fields.append(("reporter", reporter.json)) }
+        if let preferredSource { fields.append(("preferredSource", .string(preferredSource.rawValue))) }
+        return .object(fields)
     }
 }
 public struct ReportingConnectionState: Equatable, Sendable {
@@ -58,9 +74,9 @@ extension WorkspaceSession {
         guard ReportingConnection.validAccount(accountId) else { throw ReporterSetupFailure.invalid }
         return try storeAccess { $0.directory.appendingPathComponent("reporter_" + JSONText.string(accountId).rawSHA256.prefix(32) + ".mutex") }
     }
-    func requireReportingScope(_ account: Account, appId: String) throws {
+    func requireReportingScope(_ account: Account, appId: String?) throws {
         let current = try currentAccount(account)
-        guard current.appIds.contains(appId), account.appIds.contains(appId) else { throw AccountFailure.notFound }
+        if let appId, !current.appIds.contains(appId) || !account.appIds.contains(appId) { throw AccountFailure.notFound }
     }
     func readReportingState(accountId: String) throws -> ReportingConnectionState {
         guard ReportingConnection.validAccount(accountId) else { throw ReporterSetupFailure.invalid }
@@ -69,21 +85,31 @@ extension WorkspaceSession {
         guard connection.accountId == accountId else { throw ReporterSetupFailure.invalid }
         return ReportingConnectionState(accountId: accountId, revision: document.revision, connection: connection)
     }
-    public func reportingConnection(account: Account, appId: String) throws -> ReportingConnectionState {
-        try requireReportingScope(account, appId: appId)
-        return try FileMutex.withLock(reportingMutex(accountId: account.id)) { try readReportingState(accountId: account.id) }
+    public func reportingConnection(account: Account, appId: String? = nil) throws -> ReportingConnectionState {
+        try FileMutex.withLock(reportingMutex(accountId: account.id)) {
+            try requireReportingScope(account, appId: appId)
+            return try readReportingState(accountId: account.id)
+        }
     }
     func requireReportingState(_ baseline: ReportingConnectionState, accountId: String) throws {
         guard baseline.accountId == accountId, try readReportingState(accountId: accountId) == baseline else { throw ReporterSetupFailure.changed }
     }
-    public func saveApiReportingVendor(account: Account, appId: String, vendorNumber: String, baseline: ReportingConnectionState) throws -> ReportingConnectionState {
+    public func saveApiReportingVendor(account: Account, appId: String? = nil, vendorNumber: String, baseline: ReportingConnectionState) throws -> ReportingConnectionState {
         let vendor = TextSemantics.trim(vendorNumber)
         guard account.keyType == "team", ReportingConnection.validVendor(vendor) else { throw ReporterSetupFailure.invalid }
+        let next = ReportingConnection(accountId: account.id, vendorNumber: vendor, reporter: baseline.connection?.reporter, prefersAPI: true)
+        return try saveReportingConnection(next, account: account, appId: appId, baseline: baseline)
+    }
+    public func useReporterForSync(account: Account, appId: String? = nil, baseline: ReportingConnectionState) throws -> ReportingConnectionState {
+        guard let connection = baseline.connection, let reporter = connection.reporter else { throw ReporterSetupFailure.invalid }
+        let next = ReportingConnection(accountId: account.id, vendorNumber: connection.vendorNumber, reporter: reporter)
+        return try saveReportingConnection(next, account: account, appId: appId, baseline: baseline)
+    }
+    private func saveReportingConnection(_ next: ReportingConnection, account: Account, appId: String?, baseline: ReportingConnectionState) throws -> ReportingConnectionState {
         return try FileMutex.withLock(reportingMutex(accountId: account.id)) {
             try storeAccess { store in
                 try store.transaction { _ in
                     try requireReportingScope(account, appId: appId); try requireReportingState(baseline, accountId: account.id)
-                    let next = ReportingConnection(accountId: account.id, vendorNumber: vendor, reporter: baseline.connection?.reporter)
                     return [.put(namespace: "sales_connection", key: account.id, json: next.json.data)]
                 }
                 return try readReportingState(accountId: account.id)
@@ -91,7 +117,7 @@ extension WorkspaceSession {
         }
     }
     /// Every continuation rediscovers the token's accounts and vendors. Ambiguous choices never save a token.
-    public func connectReporter(account: Account, appId: String, token: String, baseline: ReportingConnectionState,
+    public func connectReporter(account: Account, appId: String? = nil, token: String, baseline: ReportingConnectionState,
                                 selectedAccount: String = "", selectedVendor: String = "", writer: VaultWriter,
                                 origin: URL = URL(string: "https://reportingitc-reporter.apple.com")!, configuration: sending URLSessionConfiguration = .ephemeral,
                                 now: Date = Date()) async throws -> ReporterSetupResult {
@@ -118,7 +144,8 @@ extension WorkspaceSession {
                             do { installed = try writer.writeCredential(key, root: root, value: token, expected: nil, adding: true) }
                             catch { if error is PasswordVaultStorage.Failure { throw error }; throw ReporterSetupFailure.keychain }
                             try Task.checkCancellation()
-                            let next = ReportingConnection(accountId: account.id, vendorNumber: vendor, reporter: ReportingConnection.Reporter(accountNumber: accountNumber, vendorNumber: vendor, connectedAt: CustomerReview.isoString(now), credentialId: credentialId))
+                            let next = ReportingConnection(accountId: account.id, vendorNumber: baseline.connection?.vendorNumber ?? vendor,
+                                reporter: ReportingConnection.Reporter(accountNumber: accountNumber, vendorNumber: vendor, connectedAt: CustomerReview.isoString(now), credentialId: credentialId))
                             return [.put(namespace: "sales_connection", key: account.id, json: next.json.data)]
                         }
                     }
@@ -138,7 +165,7 @@ extension WorkspaceSession {
         } catch FileMutex.Failure.timeout { throw ReporterSetupFailure.busy }
     }
     /// Disconnect saves metadata first; a failed credential removal restores the prior connection while holding its mutex.
-    public func disconnectReporter(account: Account, appId: String, baseline: ReportingConnectionState, writer: VaultWriter) throws -> ReportingConnectionState {
+    public func disconnectReporter(account: Account, appId: String? = nil, baseline: ReportingConnectionState, writer: VaultWriter) throws -> ReportingConnectionState {
         try requireOwnWorkspace()
         do {
             return try FileMutex.withLock(reportingMutex(accountId: account.id)) {

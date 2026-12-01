@@ -21,12 +21,15 @@ public struct SalesDownloadJob: Identifiable, Equatable, Sendable, PersistentRep
     public enum Phase: String, Sendable { case downloading, saving }
     public struct Result: Equatable, Sendable {
         public let saved: Bool, periods: Int, unavailableDays: [String], noAppRowsDays: [String], noSalesDays: [String], connectionSaved: Bool?, changes: SalesReports.Changes?
-        public var syncResult: SalesSyncResult { SalesSyncResult(changes: changes ?? .init(), unavailableDays: unavailableDays, noAppRowsDays: noAppRowsDays, noSalesDays: noSalesDays) }
+        public let failedDays: [String]
+        public var syncResult: SalesSyncResult { SalesSyncResult(changes: changes ?? .init(), unavailableDays: unavailableDays, noAppRowsDays: noAppRowsDays, noSalesDays: noSalesDays, failedDays: failedDays) }
         var json: JSONText {
-            if !saved { return .object([("saved", .bool(false)), ("status", .string("no-app-rows")), ("periods", .number(0)),
-                ("unavailableDates", .array(unavailableDays.map(JSONText.string))), ("noAppRowsDates", .array(noAppRowsDays.map(JSONText.string)))]) }
-            var fields: [(String, JSONText)] = [("saved", .bool(true)), ("periods", .number(Double(periods))), ("unavailableDates", .array(unavailableDays.map(JSONText.string)))]
-            if !noAppRowsDays.isEmpty { fields.append(("noAppRowsDates", .array(noAppRowsDays.map(JSONText.string)))) }
+            var fields: [(String, JSONText)] = [("saved", .bool(saved))]
+            if !saved { fields.append(("status", .string(noAppRowsDays.isEmpty ? "unavailable" : "no-app-rows"))) }
+            fields += [("periods", .number(Double(periods))), ("unavailableDates", .array(unavailableDays.map(JSONText.string)))]
+            if !saved || !noAppRowsDays.isEmpty { fields.append(("noAppRowsDates", .array(noAppRowsDays.map(JSONText.string)))) }
+            if !failedDays.isEmpty { fields.append(("failedDates", .array(failedDays.map(JSONText.string)))) }
+            guard saved else { return .object(fields) }
             if !noSalesDays.isEmpty { fields.append(("noSalesDates", .array(noSalesDays.map(JSONText.string)))) }
             fields.append(("connectionSaved", .bool(connectionSaved!)))
             if let changes { fields.append(("changes", .object([("added", .number(Double(changes.added))), ("updated", .number(Double(changes.updated))), ("unchanged", .number(Double(changes.unchanged)))]))) }
@@ -34,13 +37,17 @@ public struct SalesDownloadJob: Identifiable, Equatable, Sendable, PersistentRep
         }
         init(value: SalesSyncResult, periods: Int) {
             saved = periods + value.noSalesDays.count > 0; self.periods = periods; unavailableDays = value.unavailableDays; noAppRowsDays = value.noAppRowsDays; noSalesDays = value.noSalesDays
+            failedDays = value.failedDays
             connectionSaved = saved ? true : nil; changes = saved ? value.changes : nil
         }
         init(json: JSONText) throws {
             guard json["error"] == nil, case .bool(let saved)? = json["saved"] else { throw ReportJobFailure.status }
             let periods = try SalesDownloadJob.count(json["periods"], maximum: 365)
             let unavailable = try SalesDownloadJob.dates(json["unavailableDates"]), noApp = try SalesDownloadJob.dates(json["noAppRowsDates"], optional: true), quiet = try SalesDownloadJob.dates(json["noSalesDates"], optional: true)
-            guard Set(unavailable + noApp + quiet).count == unavailable.count + noApp.count + quiet.count, periods + unavailable.count + noApp.count + quiet.count <= 365 else { throw ReportJobFailure.status }
+            let failed = try SalesDownloadJob.dates(json["failedDates"], optional: true)
+            guard Set(unavailable + noApp + quiet).count == unavailable.count + noApp.count + quiet.count,
+                  periods + unavailable.count + noApp.count + quiet.count <= 365,
+                  Set(failed).isSubset(of: Set(unavailable)) else { throw ReportJobFailure.status }
             let changes: SalesReports.Changes?
             if let value = json["changes"] {
                 changes = try .init(added: SalesDownloadJob.count(value["added"], maximum: 500), updated: SalesDownloadJob.count(value["updated"], maximum: 500), unchanged: SalesDownloadJob.count(value["unchanged"], maximum: 500))
@@ -50,9 +57,11 @@ public struct SalesDownloadJob: Identifiable, Equatable, Sendable, PersistentRep
                 guard json["status"] == nil, periods + quiet.count > 0, case .bool(let connected)? = json["connectionSaved"],
                       changes.map({ $0.added + $0.updated + $0.unchanged == periods + quiet.count }) ?? true else { throw ReportJobFailure.status }; connection = connected
             } else {
-                guard json["status"]?.text == "no-app-rows", periods == 0, !noApp.isEmpty, quiet.isEmpty, changes == nil, json["connectionSaved"] == nil else { throw ReportJobFailure.status }; connection = nil
+                let expected = noApp.isEmpty ? "unavailable" : "no-app-rows"
+                guard json["status"]?.text == expected, !noApp.isEmpty || !unavailable.isEmpty,
+                      periods == 0, quiet.isEmpty, changes == nil, json["connectionSaved"] == nil else { throw ReportJobFailure.status }; connection = nil
             }
-            self.saved = saved; self.periods = periods; unavailableDays = unavailable; noAppRowsDays = noApp; noSalesDays = quiet; self.changes = changes; connectionSaved = connection
+            self.saved = saved; self.periods = periods; unavailableDays = unavailable; noAppRowsDays = noApp; noSalesDays = quiet; failedDays = failed; self.changes = changes; connectionSaved = connection
         }
     }
     public let id: String, startedAt: String, selection: SalesDownloadSelection
@@ -228,7 +237,7 @@ extension WorkspaceSession {
     public func downloadSales(account: Account, appId: String, days: [String], client: AppStoreConnectClient? = nil, reporter: ReporterClient? = nil,
                               source: ReportingSource? = nil, now: Date = Date()) async throws -> SalesSyncResult {
         try Task.checkCancellation(); try salesFileScope(account, appId: appId)
-        let source = try source ?? (salesConnection(accountId: account.id)?.reporter == nil ? .api : .reporter)
+        let source = try source ?? salesConnection(accountId: account.id)?.source(for: account) ?? .api
         let selection = try SalesDownloadSelection(source: source, days: days, now: now)
         let (_, task) = try await createSalesDownload(account: account, appId: appId, selection: selection, client: client, reporter: reporter, reuseRunning: false, now: now)
         guard let task else { throw ReportJobFailure.busy }

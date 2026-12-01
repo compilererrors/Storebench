@@ -23,6 +23,23 @@ extension PersistentReportJob {
 
 /// Encrypted job records with exact cancellation IDs and permanent process mutexes.
 enum ReportJobs {
+    static let downloadBatchSize = 2
+
+    /// Fetches a small batch concurrently and returns its answers in the requested order for validation and progress.
+    static func fetchBatch<Input: Sendable, Output: Sendable>(_ inputs: [Input], download: @escaping @Sendable (Input) async throws -> Output) async -> [Result<Output, Error>] {
+        await withTaskGroup(of: (Int, Result<Output, Error>).self) { group in
+            for (index, input) in inputs.enumerated() {
+                group.addTask {
+                    do { try Task.checkCancellation(); return (index, .success(try await download(input))) }
+                    catch { return (index, .failure(error)) }
+                }
+            }
+            var answers: [(Int, Result<Output, Error>)] = []
+            for await answer in group { answers.append(answer) }
+            return answers.sorted { $0.0 < $1.0 }.map { $0.1 }
+        }
+    }
+
     private static let accountPattern = try! NSRegularExpression(pattern: #"\A[A-Za-z0-9_-]{1,128}\z"#)
     private static let appPattern = try! NSRegularExpression(pattern: #"\A[0-9]{1,20}\z"#)
     private static let uuidPattern = try! NSRegularExpression(pattern: #"\A[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\z"#)

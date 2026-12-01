@@ -58,6 +58,40 @@ import Testing
 
     @MainActor @Observable final class DisclosureState { var expanded = false; var mounts = 0 }
     @MainActor @Observable final class FeedbackState { var text = "" }
+    @MainActor @Observable final class CurrencyChartState { var selection = "USD" }
+
+    private struct CurrencyChartControls: View {
+        let state: CurrencyChartState
+        var body: some View {
+            ChartMeasureToggles(options: ["USD", "EUR", "CAD", "DKK", "GBP"].map { (key: $0, title: $0) },
+                                selection: Binding(get: { state.selection }, set: { state.selection = $0 }),
+                                fallback: ["USD"], maximum: 5)
+                .padding(20)
+        }
+    }
+
+    @Test func theSecondColumnCurrencyCheckboxCanBeSelectedAndCleared() async throws {
+        let state = CurrencyChartState()
+        let window = try await window(CurrencyChartControls(state: state), width: 760, height: 400)
+        defer { window.orderOut(nil); window.close() }
+        window.makeKeyAndOrderFront(nil)
+        let root = try #require(window.contentView)
+        let marker = try #require(descendants(root).compactMap { $0 as? StorebenchControlMarker }
+            .first { $0.identifier?.rawValue == "chart.measure.EUR" })
+        #expect(marker.available)
+        func click() throws {
+            let point = marker.convert(CGPoint(x: marker.bounds.minX + 8, y: marker.bounds.midY), to: nil)
+            for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = try #require(NSEvent.mouseEvent(with: kind, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: kind == .leftMouseDown ? 1 : 0))
+                window.sendEvent(event)
+            }
+        }
+        try click(); try await settle(window)
+        #expect(state.selection == "USD,EUR")
+        try click(); try await settle(window)
+        #expect(state.selection == "USD")
+    }
 
     @MainActor private final class SignInReceiver: ChatGPTSignInReceiving {
         var starts = 0, cancelled = false

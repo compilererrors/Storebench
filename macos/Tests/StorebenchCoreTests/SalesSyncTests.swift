@@ -59,6 +59,7 @@ func gzip(_ text: String) -> Data {
             if url.contains("inAppPurchasesV2") { return (200, [:], try! JSONSerialization.data(withJSONObject: ["data": [["type": "inAppPurchases", "id": "6000000001"]], "links": [:]])) }
             if url.contains("subscriptionGroups") { return (200, [:], try! JSONSerialization.data(withJSONObject: ["data": [], "links": [:]])) }
             #expect(request.url!.path == "/v1/salesReports" && url.contains("filter%5BvendorNumber%5D=80000001"))
+            #expect(url.contains("filter%5Bversion%5D=1_0"))
             if url.contains("2026-02-03") { return (200, ["Content-Type": "application/a-gzip"], Self.report([
                 ["APPLE", "SYNTHETIC", "1000000001", "1F", "3", "0.99", "02/03/2026", "02/03/2026", "US", ""],
                 ["APPLE", "SYN-IAP", "6000000001", "IA1", "2", "1.99", "02/03/2026", "02/03/2026", "SE", "SYNTHETIC"],
@@ -234,5 +235,17 @@ func gzip(_ text: String) -> Data {
         let full = SyncFreshness.savedSalesDays([("2026-03-01", "2026-03-31")], end: "2026-03-31")
         #expect(SyncFreshness.catchUpDays(saved: full, end: "2026-03-31", first: 30, maximum: 30) == 7)
         #expect(SalesReports.days(ending: "2026-03-02", count: 3) == ["2026-02-28", "2026-03-01", "2026-03-02"])
+    }
+
+    @Test func salesReadsAllGzipMembersAndRejectsTheWholeFileIfALaterMemberIsCorrupt() throws {
+        let first = SalesSyncTests.report([["APPLE", "SYNTHETIC", "1000000001", "1F", "1", "1.99", "02/03/2026", "02/03/2026", "US", ""]])
+        let second = gzip(["APPLE", "SYNTHETIC", "1000000001", "1F", "2", "1.99", "02/03/2026", "02/03/2026", "US", ""].joined(separator: "\t") + "\n")
+        let record = try SalesReports.parseDay(first + second, appId: "1000000001", accountId: "synthetic-account", day: "2026-02-03",
+                                               importedAt: "2026-02-04T00:00:00.000Z", appSku: nil, scope: nil)
+        #expect(record?.unitsByTerritory["USA"] == 3)
+        #expect(throws: SalesFailure.decode) {
+            try SalesReports.parseDay(first + second.dropLast(1), appId: "1000000001", accountId: "synthetic-account", day: "2026-02-03",
+                                      importedAt: "2026-02-04T00:00:00.000Z", appSku: nil, scope: nil)
+        }
     }
 }

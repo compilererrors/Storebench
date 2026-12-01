@@ -170,17 +170,50 @@ extension AsoProgress {
     public struct Presentation: Sendable, Equatable {
         public let rows: [AsoProgressRow], changed: [AsoProgressRow]
         public let markers: [SavedTimeSeries.Marker], series: [SavedTimeSeries.Series]
-        public static let empty = Presentation(rows: [], changed: [], markers: [], series: [])
+        public let previousRange: PeriodDateRange?
+        public static let empty = Presentation(rows: [], changed: [], markers: [], series: [], previousRange: nil)
     }
     public static func presentation(baseRows: [AsoProgressRow], locale: String, fields: FieldFilter, range: PeriodDateRange?, notes: [ChartNote],
-                                    measures: [String], points: [String: [AsoPoint]], granularity: Granularity, indexed: Bool) -> Presentation {
+                                    measures: [String], points: [String: [AsoPoint]], granularity: Granularity, indexed: Bool, comparePrevious: Bool = false) -> Presentation {
+        let range = range.flatMap { try? PeriodDateRange(from: $0.from, to: $0.to) }
         let rows = filteredRows(baseRows, locale: locale, fields: fields.fields), changed = changedRows(rows, range: range)
-        let series = measures.map { metric in
-            let bucketed = buckets((points[metric] ?? []).filter { range?.contains($0.date) ?? true }, granularity: granularity)
-            let values = indexed ? AsoProgress.indexed(bucketed.map(\.value)) : bucketed.map(\.value)
-            return SavedTimeSeries.Series(key: metric, label: metrics.first { $0.key == metric }?.title ?? metric,
-                                          points: bucketed.enumerated().map { index, bucket in .init(start: bucket.start, end: bucket.end, value: values[index]) })
+        let previous = comparePrevious ? range.flatMap(Self.previousWindow) : nil
+        let series = measures.flatMap { metric -> [SavedTimeSeries.Series] in
+            let values = points[metric] ?? [], label = metrics.first { $0.key == metric }?.title ?? metric
+            let current = buckets(values.filter { range?.contains($0.date) ?? true }, granularity: granularity)
+            let baseline = current.isEmpty ? 0 : current.reduce(0) { $0 + $1.value } / Double(current.count)
+            func chartPoints(_ buckets: [Bucket], comparisonOffset: Int?) -> [SavedTimeSeries.Point] {
+                buckets.map { bucket in
+                    let start = range.map { max(bucket.start, $0.from) } ?? bucket.start
+                    let end = range.map { min(bucket.end, $0.to) } ?? bucket.end
+                    let value = indexed && baseline != 0 ? bucket.value / baseline * 100 : bucket.value
+                    let actualDates = comparisonOffset.map { offset in
+                        let first = PeriodDates.text(PeriodDates.number(start)! - offset)
+                        let last = PeriodDates.text(PeriodDates.number(end)! - offset)
+                        return first == last ? first : "\(first) – \(last)"
+                    }
+                    let amount = count(bucket.value)
+                    let coverage = granularity == .day ? "" : " per reported day · \(bucket.days)/\(PeriodDates.number(end)! - PeriodDates.number(start)! + 1) days"
+                    let exactLabel = amount + coverage + (actualDates.map { " · " + $0 } ?? "")
+                    return .init(start: start, end: end, value: value, exactLabel: exactLabel)
+                }
+            }
+            let primary = SavedTimeSeries.Series(key: metric, label: label, points: chartPoints(current, comparisonOffset: nil))
+            guard let previous, !indexed || baseline > 0 else { return [primary] }
+            let aligned = values.compactMap { point -> AsoPoint? in
+                guard previous.range.contains(point.date), let day = PeriodDates.number(point.date) else { return nil }
+                return AsoPoint(date: PeriodDates.text(day + previous.offset), value: point.value)
+            }
+            let reference = chartPoints(buckets(aligned, granularity: granularity), comparisonOffset: previous.offset)
+            return [primary, .init(key: metric + ":previous", label: label + " (Previous)", points: reference, comparisonOf: metric)]
         }
-        return Presentation(rows: rows, changed: changed, markers: markers(changed, notes: notes, range: range), series: series)
+        return Presentation(rows: rows, changed: changed, markers: markers(changed, notes: notes, range: range), series: series, previousRange: previous?.range)
+    }
+
+    private static func previousWindow(_ range: PeriodDateRange) -> (range: PeriodDateRange, offset: Int)? {
+        guard let start = PeriodDates.number(range.from), let end = PeriodDates.number(range.to) else { return nil }
+        let offset = end - start + 1
+        guard let previous = try? PeriodDateRange(from: PeriodDates.text(start - offset), to: PeriodDates.text(start - 1)) else { return nil }
+        return (previous, offset)
     }
 }

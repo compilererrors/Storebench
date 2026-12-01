@@ -30,6 +30,11 @@ public enum SalesCalendar {
         let window = try publicationWindow(day)
         return status(window, now: now)
     }
+    /// Apple generally publishes by 08:00 Pacific. Allow another day for ordinary delivery delays.
+    public static func awaitsPublication(_ day: String, now: Date) -> Bool {
+        guard let window = try? publicationWindow(day), now.timeIntervalSince1970.isFinite else { return false }
+        return now < window.to.addingTimeInterval(86_400 + 30 * 60)
+    }
     private static func status(_ window: Window, now: Date) -> Availability {
         if now < window.from { return .scheduled }
         if now < window.to { return .publishing }

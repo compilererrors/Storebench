@@ -362,6 +362,7 @@ public struct AnalyticsSyncResult: Equatable, Sendable {
     public var instances = 0, noAppInstances = 0
     public var reusedInstances = 0
     public var unavailableDays: [String] = []
+    public internal(set) var activityCoverage: AnalyticsDailyCoverage?
     public var changes = AnalyticsReports.Changes()
 }
 
@@ -397,7 +398,7 @@ extension WorkspaceSession {
         var latestLocal = previousLocal, fresh: [SyncReceipt] = [], checkedKeys: Set<String> = []
         let receipts = incremental ? syncReceipts(accountId: account.id, appId: appId)?.entries : nil
         let (catalog, instances) = try await analyticsDiscovery(account: account, appId: appId, kind: kind, processingDays: processingDays,
-            client: client, level: level, granularity: granularity, requestId: requestId, now: now)
+            client: client, level: level, granularity: granularity, requestId: requestId, now: now, downloading: true)
         if let failure = catalog.availability.failure { throw failure }
         let availableDays = Set(instances.map(\.processingDate))
         var result = AnalyticsSyncResult(instances: instances.count,
@@ -479,7 +480,20 @@ extension WorkspaceSession {
         }
         try progress(.saving, instances.count, completed, segments, downloaded); try check(); try flush()
         try check(); try analyticsFileScope(account, appId: appId)
-        guard try storeAccess({ try PartitionedReports.revision(family: "analytics", accountId: account.id, appId: appId, store: $0) }) == revision else { throw AnalyticsFileFailure.stale }
+        try storeAccess { store in
+            if granularity == "DAILY", let end = processingDays.max(), let range = AnalyticsDailyCoverage.range(endingAt: end, days: processingDays.count) {
+                let reports: [AnalyticsDailyCoverage.ReportDay]
+                do {
+                    reports = try PartitionedReports.views(AnalyticsDailyCoverage.ReportDay.self, family: "analytics", version: 1, accountId: account.id, appId: appId, store: store)
+                } catch PartitionedReports.ViewFailure.notPrepared {
+                    reports = try PartitionedReports.items(AnalyticsDailyCoverage.ReportDay.self, family: "analytics", legacyKey: "partitions", accountId: account.id, appId: appId, store: store)
+                }
+                result.activityCoverage = AnalyticsDailyCoverage(range: range, reports: reports, kind: kind, level: level, today: PeriodDates.text(now))
+            }
+            guard try PartitionedReports.revision(family: "analytics", accountId: account.id, appId: appId, store: store) == revision else {
+                throw AnalyticsFileFailure.stale
+            }
+        }
         let freshKeys = Set(fresh.map(\.key)), retained = (receipts ?? []).filter { checkedKeys.contains($0.key) && $0.local == previousLocal && !freshKeys.contains($0.key) }
         rememberSyncReceipts(account: account, appId: appId, entries: (retained + fresh).map { $0.binding(local: latestLocal) })
         return result

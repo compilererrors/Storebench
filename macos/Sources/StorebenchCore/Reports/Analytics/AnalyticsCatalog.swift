@@ -99,7 +99,7 @@ extension WorkspaceSession {
     }
 
     func analyticsDiscovery(account: Account, appId: String, kind: String, processingDays: [String], client: AppStoreConnectClient,
-                            level: String, granularity: String, requestId: String?, now: Date) async throws -> (AnalyticsCatalog, [AnalyticsCatalog.Instance]) {
+                            level: String, granularity: String, requestId: String?, now: Date, downloading: Bool = false) async throws -> (AnalyticsCatalog, [AnalyticsCatalog.Instance]) {
         try Task.checkCancellation(); try analyticsFileScope(account, appId: appId); _ = try currentAccount(account, client: client)
         guard now.timeIntervalSince1970.isFinite else { throw AnalyticsFailure.access }
         let today = PeriodDates.text(now)
@@ -112,7 +112,9 @@ extension WorkspaceSession {
         let candidates = requests.enumerated().sorted { ($0.element.rank, $0.offset) < ($1.element.rank, $1.offset) }.map(\.element)
             .filter { requestId == nil || $0.id == requestId }
         if requestId != nil, candidates.isEmpty { throw AnalyticsFailure.access }
-        let wanted = Set(processingDays), names = AnalyticsReports.reportNames(kind: kind, level: level)
+        let names = AnalyticsReports.reportNames(kind: kind, level: level)
+        var wanted = Set(processingDays), selected: String?, found: [AnalyticsCatalog.Instance] = []
+        var instanceIDs: Set<String> = []
         var reportFound = false, latest: (id: String, date: String)?
         func catalog(_ instances: [AnalyticsCatalog.Instance], failure: AnalyticsFailure? = nil, selected: String? = nil, date: String? = nil) throws -> AnalyticsCatalog {
             let info = AnalyticsCatalog.Availability(failure: failure, requestId: selected, latestProcessingDate: date, matchingInstances: instances.count)
@@ -124,13 +126,24 @@ extension WorkspaceSession {
             let matches = reports.filter { $0.type == "analyticsReports" && names.contains($0.attributes?["name"]?.string ?? "") }
             guard matches.count <= 1 else { throw AnalyticsFailure.integrity }
             guard let report = matches.first else { continue }; reportFound = true
+            let path = "/v1/analyticsReports/\(report.id)/instances?filter%5Bgranularity%5D=\(granularity)&limit=200"
+            let dateFilter = downloading ? "&filter%5BprocessingDate%5D=" + wanted.sorted().joined(separator: ",") : ""
             let available = try AnalyticsCatalog.instances(await analyticsCheckedList(account: account, appId: appId, client: client,
-                path: "/v1/analyticsReports/\(report.id)/instances?filter%5Bgranularity%5D=\(granularity)&limit=200", limit: 200_000), granularity: granularity)
+                path: path + dateFilter, limit: 200_000), granularity: granularity)
             let date = available.last?.processingDate
             if let date, latest.map({ date > $0.date }) ?? true { latest = (request.id, date) }
             let matching = available.filter { wanted.contains($0.processingDate) }
-            if !matching.isEmpty { return (try catalog(matching, selected: request.id, date: date), matching) }
+            guard !matching.isEmpty else { continue }
+            if !downloading { return (try catalog(matching, selected: request.id, date: date), matching) }
+            if selected == nil { selected = request.id }
+            for instance in matching {
+                guard instanceIDs.insert(instance.id).inserted else { throw AnalyticsFailure.integrity }
+                found.append(instance)
+                wanted.remove(instance.processingDate)
+            }
+            if wanted.isEmpty { break }
         }
+        if !found.isEmpty { return (try catalog(found, selected: selected, date: found.map(\.processingDate).max()), found) }
         let failure: AnalyticsFailure = candidates.isEmpty ? .setup : latest != nil ? .period : candidates.allSatisfy(\.stopped) ? .inactive : !reportFound ? .reportMissing : .noInstances
         return (try catalog([], failure: failure, selected: latest?.id, date: latest?.date), [])
     }

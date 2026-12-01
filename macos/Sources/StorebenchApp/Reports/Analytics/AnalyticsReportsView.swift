@@ -42,6 +42,7 @@ import UniformTypeIdentifiers
     @State private var jobReadFailed = false
     @State private var refreshedJobId: String?
     @State private var pageSize = 20
+    private struct Choices: Codable, Equatable { var kind, level, granularity, request: String; var through: String?; var page, pageSize: Int }
     private var downloadRunning: Bool { downloadJob?.state == .running }
     private var unavailable: Bool { working || downloadRunning || session == nil }
     private var savedPages: Int { max(1, ((saved?.partitions.count ?? 0) + pageSize - 1) / pageSize) }
@@ -64,6 +65,16 @@ import UniformTypeIdentifiers
             } else if let saved, !saved.partitions.isEmpty { savedCard(saved) }
         }
         .trackUnsavedChanges(!chosen.isEmpty || review != nil, busy: working)
+        .reportChoices("analytics-downloads", Binding(get: {
+            let end = PeriodDates.text(through)
+            return Choices(kind: kind, level: level, granularity: granularity, request: requestId,
+                           through: end == PeriodDates.text(Date()) ? nil : end, page: page, pageSize: pageSize)
+        }, set: { value in
+            kind = value.kind; level = value.level; granularity = value.granularity; constrain()
+            requestId = value.request
+            through = value.through.flatMap(PeriodDates.date).map { min($0, Date()) } ?? Date()
+            page = max(1, value.page); pageSize = CollectionPresentation<Int>.pageSizes.contains(value.pageSize) ? value.pageSize : 20
+        }))
         .task(id: "\(account.id):\(app.id)") {
             contextId = UUID(); let context = contextId
             operation?.cancel(); operation = nil; operationId = nil; working = true
@@ -156,6 +167,10 @@ import UniformTypeIdentifiers
                     }
                 }.storebenchWorking(unavailable)
             }
+            Button("Reset Filters") {
+                kind = "downloads"; level = "standard"; granularity = "DAILY"; requestId = ""; through = Date()
+                periods.choose(.analyticsDownload, .days(periods.preferences?.downloadDays ?? 7), session: session)
+            }.storebenchWorking(unavailable)
             Button(downloadRunning ? "Stop Download" : working ? "Stop, Use Files" : "Use Report Files") {
                 if downloadRunning { Task { await cancelDownload() } } else { stop(); choose() }
             }.help(downloadRunning ? "Stop Download" : working ? "Stop and Use Report Files" : "Use Report Files").accessibilityLabel(downloadRunning ? "Stop Download" : working ? "Stop and Use Report Files" : "Use Report Files").storebenchWorking(session == nil || (downloadRunning && working))

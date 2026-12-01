@@ -20,6 +20,7 @@ struct SalesView: View {
     @Environment(\.navigationPresentation) private var history
     @State private var restored = false
     private struct Choices: Equatable { var chosenPeriod: String; var requestedRange: SalesPresentation.Range? }
+    private struct SavedChoice: Codable, Equatable { var period: String }
     private struct Read: Codable, Sendable { let reports: [SalesPresentation.Period], readAt: Date, money: ReportMoney.Context?, moneyState: String }
     private var readKey: String { "sales/\(account.id)/\(app.id)" }
 
@@ -47,7 +48,7 @@ struct SalesView: View {
             }
             if failed { Card(title: "Saved reports could not be read", subtitle: "Existing reports have not been changed. Unavailable data is unknown.") { EmptyView() } }
             else if loaded && reports.isEmpty { Card(title: "No sales reports yet", subtitle: "Download or import reports below. Missing reports are not zero sales.") { EmptyView() } }
-            else if loaded, let range { SalesAnalysisView(reports: reports, range: range, money: money, moneyState: moneyState, openSection: openSection, readAt: readAt, openReports: { openDownloads() }, filters: AnyView(reportControls), actions: AnyView(downloadAction)).id("sales-analysis-\(account.id)-\(app.id)") }
+            else if loaded, let range { SalesAnalysisView(reports: reports, range: range, money: money, moneyState: moneyState, openSection: openSection, readAt: readAt, openReports: { openDownloads() }, filters: AnyView(reportControls), actions: AnyView(downloadAction), resetDates: resetDates).id("sales-analysis-\(account.id)-\(app.id)") }
             else if loaded { Text("Choose valid reporting dates.").foregroundStyle(StorebenchTheme.muted) }
             else { SalesAnalysisView.placeholder(filters: AnyView(reportControls), actions: AnyView(downloadAction)) }
             ReportContextView(kind: .sales, coverage: failed ? .unavailable : loaded ? .saved(reports.map(\.endDate)) : .loading)
@@ -56,6 +57,7 @@ struct SalesView: View {
             }
         }
         .historyValue("sales", Binding(get: { Choices(chosenPeriod: chosenPeriod, requestedRange: requestedRange) }, set: { chosenPeriod = $0.chosenPeriod; requestedRange = $0.requestedRange; restored = true }))
+        .reportChoices("sales-period", Binding(get: { SavedChoice(period: chosenPeriod) }, set: { if requestedRange == nil { chosenPeriod = $0.period } }))
         .task(id: "\(account.id):\(app.id):\(navigationRequest?.id.uuidString ?? "saved")") {
             // A range requested by another view applies when the view opens; Back keeps the range restored for this entry instead.
             if let navigationRequest, !restored { requestedRange = navigationRequest.initialRange(current: try? RecoveryGuidance.Scope(accountId: account.id, appId: app.id)) }
@@ -82,8 +84,13 @@ struct SalesView: View {
                     selectionOptions(reports) { SelectionOption("\($0.beginDate) – \($0.endDate)\($0.noSales ? " · No sales" : "")", value: $0.id) }
                 }
                 if chosenPeriod == "range" { PeriodRangeField(choice: rangeBinding, latest: latest) }
+                StorebenchActionGroup { Button("Reset Dates") { resetDates() } }
                 PeriodPreferencesNotice(periods: periods)
         }
+    }
+    private func resetDates() {
+        chosenPeriod = "range"; requestedRange = nil
+        periods.choose(.salesRange, .range(periods.preferences?.defaultRange ?? .all), session: session)
     }
     private func openDownloads() {
         if let openReports { openReports(); return }

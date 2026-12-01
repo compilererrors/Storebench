@@ -9,10 +9,13 @@ struct SalesAnalysisView: View {
     let readAt: Date, openReports: (() -> Void)?
     var filters: AnyView? = nil
     var actions: AnyView? = nil
+    var resetDates: (() -> Void)? = nil
     @State private var query = ""
     @State private var order = "default"
+    @State private var countryFilter = "all"
     @State private var measure = "auto"
     @State private var indexed = false
+    @State private var style = SavedTimeSeries.Style.line.rawValue
     @State private var page = 1
     @State private var pageSize = 20
     @State private var minimum = "30"
@@ -20,7 +23,17 @@ struct SalesAnalysisView: View {
     @State private var share = "40"
     @State private var exportStatus = ""
     @State private var saving = false
-    private struct Choices: Equatable { var query, order, measure, minimum, countryMinimum, share: String; var page, pageSize: Int; var indexed = false }
+    @State private var restored: Choices?
+    private struct Choices: Codable, Equatable {
+        var query, order, countryFilter, measure, style, minimum, countryMinimum, share: String
+        var page, pageSize: Int
+        var indexed: Bool
+    }
+    private var choices: Choices {
+        Choices(query: query, order: order, countryFilter: countryFilter, measure: measure, style: style, minimum: minimum,
+                countryMinimum: countryMinimum, share: share, page: page, pageSize: pageSize, indexed: indexed)
+    }
+    private func resetPage() { if restored != choices { restored = nil; page = 1 } }
     private var criteria: SalesPresentation.Criteria? { try? .init(purchases: minimum, country: countryMinimum, share: share) }
     private var context: ReportMoney.Context { money ?? .init(currency: "USD") }
     private struct Input: Equatable, Sendable { let reports: [SalesPresentation.Period], range: SalesPresentation.Range, criteria: SalesPresentation.Criteria }
@@ -46,8 +59,10 @@ struct SalesAnalysisView: View {
             guard !Task.isCancelled, input == expected else { return }; prepared = next
             if let next { presentation?.rememberRead(next, preparedKey) }
         }
-        .historyValue("sales-analysis", Binding(get: { Choices(query: query, order: order, measure: measure, minimum: minimum, countryMinimum: countryMinimum, share: share, page: page, pageSize: pageSize, indexed: indexed) }, set: { value in
-            query = value.query; order = value.order; measure = value.measure; indexed = value.indexed; minimum = value.minimum; countryMinimum = value.countryMinimum; share = value.share; page = value.page; pageSize = value.pageSize
+        .reportChoices("sales-analysis", Binding(get: { choices }, set: { value in
+            query = value.query; order = value.order; countryFilter = value.countryFilter; measure = value.measure; style = value.style
+            indexed = value.indexed; minimum = value.minimum; countryMinimum = value.countryMinimum; share = value.share
+            page = max(1, value.page); pageSize = CollectionPresentation<Int>.pageSizes.contains(value.pageSize) ? value.pageSize : 20; restored = choices
         }))
     }
     @ViewBuilder private var content: some View {
@@ -59,15 +74,17 @@ struct SalesAnalysisView: View {
                     countryCard(selected)
                     trend(selected.analysis)
                     moneyCard(selected)
-                    OriginalReportChart(source: .sales(selected.analysis.coverage?.periods ?? []))
+                    OriginalReportChart(source: .sales(selected.analysis.coverage?.periods ?? []), displayCurrency: money?.currency)
                     comparison(selected)
                     coverage(selected)
                     suggestions(selected.analysis)
                 } else { Card(title: "No complete reports in this range", subtitle: "Aggregate reports cannot be divided into daily figures. Choose a whole saved period or download missing days.", actions: actions) { filters } }
             }
-            .onChange(of: query) { page = 1 }
-            .onChange(of: order) { page = 1 }
-            .onChange(of: range) { page = 1; exportStatus = "" }
+            .onChange(of: query) { resetPage() }
+            .onChange(of: order) { resetPage() }
+            .onChange(of: countryFilter) { resetPage() }
+            .onChange(of: pageSize) { resetPage() }
+            .onChange(of: range) { restored = nil; page = 1; exportStatus = "" }
             .trackUnsavedChanges(false, busy: saving)
         } else if prepared?.input != input {
             Self.placeholder(filters: filters, actions: actions)
@@ -122,7 +139,7 @@ struct SalesAnalysisView: View {
         let reported = chosen.flatMap { key in key == estimateKey ? [estimate].compactMap { $0 } : charts.first { $0.measure.rawValue == key }?.series ?? [] }
         let onlyEstimate = estimate != nil && charts.isEmpty
         return Card(title: "Sales Over Time", subtitle: "One point per saved report period. Unknown detail values break the line and remain available for inspection.") {
-            ChartMeasureToggles(options: options, chosen: chosen) { measure = $0 }
+            ChartMeasureToggles(options: options, selection: $measure, fallback: [ReportCharts.sales(analysis).measure.rawValue])
             ChartScalePicker(indexed: $indexed)
             Text("Free downloads, refunds and in-app purchases need Apple’s original report rows.").font(.sbCaption).foregroundStyle(StorebenchTheme.muted)
             if charts.count == 1, estimate == nil, !indexed { Text("\(charts[0].totalLabel): \(charts[0].total.map(AsoProgress.count) ?? "—")").font(.sbHeadline).frame(minHeight: 36, alignment: .topLeading) }
@@ -131,7 +148,7 @@ struct SalesAnalysisView: View {
             }
             SavedReportChart(series: indexed ? SavedTimeSeries.indexed(reported) : reported, format: { value in
                 indexed ? AsoProgress.count(value.rounded()) : onlyEstimate ? ReportMoney.label(String(format: "%.*f", locale: Locale(identifier: "en_US_POSIX"), ReportMoney.fractionDigits(context.currency), value), currency: context.currency) : AsoProgress.count(value)
-            }, note: charts.compactMap(\.note).first, emptyText: chosen.isEmpty ? "Choose at least one measure. Missing reports are not zero sales." : "No saved reports in this range. Missing reports are not zero sales.")
+            }, note: charts.compactMap(\.note).first, emptyText: chosen.isEmpty ? "Choose a measure to show in the chart." : "No saved reports in this range.", styleSelection: $style)
             Text(analysis.comparable ? "The latest two periods are adjacent and have equal length." : "Trend suggestions require adjacent reports of equal length.").font(.sbCaption).foregroundStyle(StorebenchTheme.muted)
         }
     }
@@ -139,12 +156,20 @@ struct SalesAnalysisView: View {
     private func moneyCard(_ selected: SalesPresentation.Selection) -> some View {
         let a = selected.analysis, total = ReportMoney.convert(a.proceeds, context: context)
         let complete = money != nil && selected.complete && a.moneyComplete && a.productsComplete && total.complete
-        return Card(title: "In-app purchases and proceeds", subtitle: "Verified associated product IDs, including subscriptions. Conversion is a reference estimate, not a confirmed payout.") {
+        return Card(title: "Sales Proceeds and In-App Purchases", subtitle: "Proceeds cover app purchases and verified in-app products, including subscriptions. The estimate uses Storebench reference exchange rates.") {
             StorebenchMetricGrid(maximumColumns: 2) {
                 Fact(title: "In-app purchases", value: count(a.inAppPurchases)); Fact(title: "In-app refunded units", value: count(a.inAppRefunds), info: "In-app purchase units Apple reports as refunded. A refund can concern an earlier purchase or renewal.")
             }
-            if !a.productsComplete { Text("Product coverage needs verification. Download the reports again after checking app API access and the product catalog.").foregroundStyle(StorebenchTheme.muted) }
             Fact(title: "Estimated proceeds · \(context.currency)\(complete ? "" : " · Partial")", value: money == nil ? "—" : ReportMoney.label(total.amount, currency: context.currency), info: "Reported proceeds converted to your display currency with dated reference rates. An estimate, not a payout.")
+            let unverified = (a.coverage?.periods ?? []).filter { !$0.moneyComplete || !$0.productsComplete }
+            if !selected.complete || !unverified.isEmpty || !total.missing.isEmpty {
+                let dates = unverified.prefix(4).map { $0.beginDate == $0.endDate ? $0.beginDate : "\($0.beginDate) – \($0.endDate)" }.joined(separator: ", ")
+                Text([!selected.complete ? "\(selected.coveredDays) of \(selected.requestedDays) days covered." : nil,
+                      !unverified.isEmpty ? "Incomplete report details for \(dates)\(unverified.count > 4 ? " and \(unverified.count - 4) more periods" : "")." : nil,
+                      !total.missing.isEmpty ? "Missing rates: \(total.missing.joined(separator: ", "))." : nil].compactMap { $0 }.joined(separator: " "))
+                    .foregroundStyle(StorebenchTheme.muted)
+            }
+            if !unverified.isEmpty, let openReports { StorebenchActionGroup { Button("Verify Reports…") { openReports() } } }
             Text(SalesPresentation.proceedsText(a.proceeds, complete: selected.moneyComplete)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             Text(moneyState.isEmpty ? "Rate dates: \(total.dates.isEmpty ? "same-currency amounts or no converted rates" : total.dates.joined(separator: ", "))" : moneyState).font(.sbCaption).foregroundStyle(StorebenchTheme.muted).frame(minHeight: 32, alignment: .topLeading)
         }
@@ -183,33 +208,44 @@ struct SalesAnalysisView: View {
         }
     }
     private func countryCard(_ selected: SalesPresentation.Selection) -> some View {
-        let fields = order.components(separatedBy: ":"), rows = SalesPresentation.countries(selected.analysis, context: context, query: query, sort: SalesPresentation.Sort(rawValue: fields[0]), descending: fields.last == "desc")
+        let fields = order.components(separatedBy: ":"), rows = SalesPresentation.countries(selected.analysis, context: context, query: query, sort: SalesPresentation.Sort(rawValue: fields[0]), descending: fields.last == "desc").filter { row in
+            switch countryFilter {
+            case "paid": return row.paid > 0
+            case "proceeds": return !row.proceeds.isEmpty
+            case "refunds": return row.refunds > 0
+            default: return true
+            }
+        }
         let pages = max(1, (rows.count + pageSize - 1) / pageSize), current = min(page, pages)
-        return Card(title: "Country Sales", subtitle: "Search and ordering affect this list. The summary and CSV retain all selected countries.") {
+        return Card(title: "Country Sales", subtitle: "\(selected.range.beginDate) through \(selected.range.endDate) · Pacific Time · \(selected.coveredDays) of \(selected.requestedDays) days covered") {
             StorebenchReportTableControls(query: $query, order: $order, pageSize: $pageSize,
-                options: [("default", "Purchase leaders")] + SalesPresentation.Sort.allCases.map { ($0.rawValue, $0.rawValue.capitalized) }, searchTitle: "Find country sales")
-                .onChange(of: pageSize) { page = 1 }
+                options: [("default", "Purchase leaders")] + SalesPresentation.Sort.allCases.map { ($0.rawValue, $0.rawValue.capitalized) }, searchTitle: "Find country sales",
+                filter: $countryFilter, filters: [("all", "All Reported Countries"), ("paid", "With Paid App Purchases"), ("proceeds", "With Reported Proceeds"), ("refunds", "With Refunded App Units")])
             StorebenchTableFrame {
                 StorebenchResizableTableViewport(key: "country-sales", minimum: [180, 120, 90, 120, 195, 195], weights: [], height: DataTablePresentation.headerHeight + Double(min(pageSize, max(0, rows.count - (current - 1) * pageSize))) * ComponentLayout.tableRowHeight(lines: 3)) { columns, resize in
                     VStack(alignment: .leading, spacing: 0) {
                         StorebenchTableHeader(columns: zip(["Country", "Paid purchases", "Share", "Refunded units", "Reported proceeds", "Estimate · \(context.currency)"], columns).map { ($0.0, CGFloat($0.1)) }, resize: resize)
                         ForEach(Array(rows.dropFirst((current - 1) * pageSize).prefix(pageSize).enumerated()), id: \.element.id) { index, row in
-                            let conversion = ReportMoney.convert(row.proceeds, context: context), complete = money != nil && conversion.complete && selected.complete && selected.analysis.moneyComplete && selected.analysis.productsComplete
+                            let conversion = ReportMoney.convert(row.proceeds, context: context)
                             StorebenchTableRow(index: index) {
                                 StorebenchTableCell(text: "\(row.name)\n\(row.code)", width: columns[0], title: "Country")
                                 StorebenchTableCell(text: count(row.paid), width: columns[1], title: "Paid purchases")
                                 StorebenchTableCell(text: SalesPresentation.shareLabel(row.paid, total: selected.analysis.paid), width: columns[2], title: "Share")
                                 StorebenchTableCell(text: selected.analysis.refunds == nil ? "—" : count(row.refunds), width: columns[3], title: "Refunded units")
                                 StorebenchTableCell(text: SalesPresentation.proceedsText(row.proceeds, complete: selected.moneyComplete), width: columns[4], title: "Reported proceeds", summary: row.proceeds.isEmpty ? "—" : nil)
-                                StorebenchTableCell(text: SalesPresentation.estimateText(conversion, context: context, complete: complete, available: money != nil), width: columns[5], title: "Reference estimate")
+                                StorebenchTableCell(text: SalesPresentation.estimateText(conversion, context: context, complete: conversion.complete, available: money != nil), width: columns[5], title: "Reference estimate")
                             }
                         }
                     }.frame(width: columns.reduce(0, +), alignment: .leading)
                 }
             }
-            if rows.isEmpty { Text("No countries match your search.").foregroundStyle(StorebenchTheme.muted) }
+            if rows.isEmpty { Text("No countries match these filters.").foregroundStyle(StorebenchTheme.muted) }
+            if !selected.moneyComplete { Text("Amounts reflect the verified rows in this range. Some report details are incomplete.").foregroundStyle(StorebenchTheme.muted) }
             StorebenchPagination(page: current, count: pages) { page = $0 }
-            if criteria != nil && money != nil { StorebenchFormFooter { Button("Export Analysis CSV…") { if !saving, prepared?.input == input { export(selected) } }.storebenchWorking(saving || prepared?.input != input) } }
+            StorebenchFormFooter {
+                Button("Reset Filters") { query = ""; order = "default"; countryFilter = "all"; page = 1; pageSize = 20; resetDates?() }
+                if criteria != nil && money != nil { Button("Export Analysis CSV…") { if !saving, prepared?.input == input { export(selected) } }.storebenchWorking(saving || prepared?.input != input).help("Export all countries in the selected date range.") }
+            }
             StorebenchFeedback(text: exportStatus, height: 34)
         }
     }

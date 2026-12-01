@@ -30,6 +30,7 @@ import UniformTypeIdentifiers
     @State private var jobReadFailed = false
     @State private var refreshedJobId: String?
     @State private var pageSize = 20
+    private struct Choices: Codable, Equatable { var end: String?; var page, pageSize: Int }
     private var downloadRunning: Bool { downloadJob?.isActive == true }
     private var unavailable: Bool { blocked || working || reportingBusy || downloadRunning || session == nil }
     private var pages: Int { max(1, (records.count + pageSize - 1) / pageSize) }
@@ -37,7 +38,7 @@ import UniformTypeIdentifiers
 
     var body: some View {
         VStack(alignment: .leading, spacing: StorebenchTheme.gap) {
-            ReportingSetupView(account: account, app: app, session: session, source: $source, disabled: blocked || working || downloadRunning,
+            ReportingSetupView(account: account, appId: app.id, session: session, source: $source, disabled: blocked || working || downloadRunning,
                                onReady: { reportingReady = $0 }, onBusy: { reportingBusy = $0 }, onUseFile: { choose() })
             Card(title: "Download Sales Reports", subtitle: "Daily Summary Sales Reports are saved locally. Days Apple has not delivered stay unknown.", help: "sales") {
                 StorebenchCardSection(title: "Completed Reporting Days") {
@@ -90,6 +91,14 @@ import UniformTypeIdentifiers
             }
         }
         .trackUnsavedChanges(chosen != nil, busy: working)
+        .reportChoices("sales-downloads", Binding(get: {
+            let chosen = PeriodDates.text(endingDay), latest = SalesReports.latestCompletedDay()
+            return Choices(end: chosen == latest ? nil : chosen, page: page, pageSize: pageSize)
+        }, set: { value in
+            let latest = SalesReports.latestCompletedDay(), end = min(value.end ?? latest, latest)
+            endingDay = PeriodDates.date(end) ?? PeriodDates.date(latest)!
+            page = max(1, value.page); pageSize = CollectionPresentation<Int>.pageSizes.contains(value.pageSize) ? value.pageSize : 20
+        }))
         .task(id: "\(account.id):\(app.id)") {
             loadId = UUID(); stop(); chosen = nil; records = []; failed = false; downloadJob = nil; downloadIssue = nil; jobReadFailed = false; refreshedJobId = nil
             let context = loadId
@@ -113,6 +122,10 @@ import UniformTypeIdentifiers
             Button("Use Latest Day") {
                 if let date = PeriodDates.date(SalesReports.latestCompletedDay()) { endingDay = date }
             }.accessibilityLabel("Use Latest Completed Day").storebenchWorking(unavailable)
+            Button("Reset Filters") {
+                endingDay = PeriodDates.date(SalesReports.latestCompletedDay())!
+                periods.choose(.salesDownload, .days(periods.preferences?.downloadDays ?? 7), session: session)
+            }.storebenchWorking(unavailable)
                 .help("Set the ending day to the latest completed Pacific reporting date, then choose Download Reports.")
             Button(downloadRunning ? "Stop Download" : working ? "Stop, Use a File" : "Use a Report File") {
                 if downloadRunning { Task { await cancelDownload() } } else { stop(); choose() }
@@ -135,7 +148,7 @@ import UniformTypeIdentifiers
         switch job.state {
         case .running: return prefix + (job.phase == .saving ? "Saving the validated batch…" : "Downloading and checking reports…")
         case .complete:
-            if let result = job.result, result.changes != nil { return prefix + AppSync.salesStatus(result.syncResult).detail }
+            if let result = job.result { return AppSync.salesItem(result, checkedAt: job.updatedAt, now: Date()).detail }
             return prefix + "Report checking completed. Missing and unattributable reports stay unknown."
         case .failed: return prefix + (job.error ?? ReportingMessages.message("SB-REPORT-JOB"))
         case .cancelled: return prefix + "Download cancelled. Existing reports and completed saves are kept."

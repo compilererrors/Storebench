@@ -10,6 +10,7 @@ struct AppSyncViewScope: Equatable {
 
 struct AppSyncCard: View {
     @Environment(\.collectionVisible) private var visible
+    @Environment(\.recoveryNavigation) private var recoveryNavigation
     let account: Account, app: Account.App, session: WorkspaceSession?
     let changed: () -> Void, openSource: (String) -> Void
     @State private var job: SyncJob?
@@ -93,7 +94,15 @@ struct AppSyncCard: View {
                         StorebenchActionGroup {
                             if step.id == "check" { if !unreadable && session != nil { Button(step.action) { Task { await setup() } }.buttonStyle(StorebenchButtonStyle(step.id == first ? .primary : .secondary)).storebenchWorking(working || aggregateActive) } }
                             else if step.id == "sync" { if !unreadable && session != nil { Button(step.action) { Task { await start(.all) } }.buttonStyle(StorebenchButtonStyle(step.id == first ? .primary : .secondary)).storebenchWorking(working || aggregateActive) } }
-                            else if let source = step.source { Button(step.action) { openSource(source) }.buttonStyle(StorebenchButtonStyle(step.id == first ? .primary : .secondary)) }
+                            else if let source = step.source {
+                                Button(step.action) {
+                                    if step.id == "reports", let navigate = recoveryNavigation.navigate,
+                                       let scope = try? RecoveryGuidance.Scope(accountId: account.id, appId: app.id),
+                                       let action = RecoveryGuidance.Target.open(.accounts, anchor: "reporting-connection").resolved(scope: scope) {
+                                        navigate(action)
+                                    } else { openSource(source) }
+                                }.buttonStyle(StorebenchButtonStyle(step.id == first ? .primary : .secondary))
+                            }
                         }
                     }
                 }

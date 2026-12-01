@@ -40,6 +40,7 @@ import UniformTypeIdentifiers
     @State private var jobReadFailed = false
     @State private var refreshedJobId: String?
     @State private var pageSize = 20
+    private struct Choices: Codable, Equatable { var region: String; var year, period: Int?; var page, pageSize: Int }
     private var downloadRunning: Bool { downloadJob?.isActive == true }
     private var unavailable: Bool { working || reportingBusy || downloadRunning || session == nil }
     private var savedPages: Int { max(1, ((saved?.reports.count ?? 0) + pageSize - 1) / pageSize) }
@@ -48,7 +49,7 @@ import UniformTypeIdentifiers
 
     var body: some View {
         VStack(alignment: .leading, spacing: StorebenchTheme.gap) {
-            ReportingSetupView(account: account, app: app, session: session, source: $source, disabled: working || downloadRunning || review != nil,
+            ReportingSetupView(account: account, appId: app.id, session: session, source: $source, disabled: working || downloadRunning || review != nil,
                                onReady: { reportingReady = $0 }, onBusy: { reportingBusy = $0 }, onUseFile: { choose() })
             downloadCard.id("financial-download")
             importCard
@@ -62,6 +63,16 @@ import UniformTypeIdentifiers
             } else if let saved, !saved.reports.isEmpty { managementCard(saved) }
         }
         .trackUnsavedChanges(!chosen.isEmpty || review != nil, busy: working)
+        .reportChoices("finance-downloads", Binding(get: {
+            let latest = FinancialReports.latestClosedPeriod(), pinned = fiscalYear != latest.year || fiscalPeriod != latest.period
+            return Choices(region: region, year: pinned ? fiscalYear : nil, period: pinned ? fiscalPeriod : nil, page: page, pageSize: pageSize)
+        }, set: { value in
+            let latest = FinancialReports.latestClosedPeriod()
+            region = FinancialReports.downloadRegions.contains(value.region) ? value.region : "ZZ"
+            fiscalYear = value.year.flatMap { (2001...latest.year + 1).contains($0) ? $0 : nil } ?? latest.year
+            fiscalPeriod = value.period.flatMap { (1...12).contains($0) ? $0 : nil } ?? latest.period
+            page = max(1, value.page); pageSize = CollectionPresentation<Int>.pageSizes.contains(value.pageSize) ? value.pageSize : 20
+        }))
         .task(id: "\(account.id):\(app.id)") {
             contextId = UUID(); operation?.cancel(); operationId = nil; operation = nil; working = true
             let context = contextId
@@ -109,6 +120,11 @@ import UniformTypeIdentifiers
                 Button { run { id in await download(id: id) } } label: { StorebenchBusyLabel("Download Reports", loading: downloadRunning ? "Downloading…" : "Working…", busy: working || downloadRunning) }.buttonStyle(StorebenchButtonStyle(.primary)).storebenchWorking(unavailable)
             }
             if chosen.isEmpty { Button("Read Synced Review") { run { id in await readSyncedReview(id: id) } }.storebenchWorking(unavailable) }
+            Button("Reset Filters") {
+                let latest = FinancialReports.latestClosedPeriod()
+                region = "ZZ"; fiscalYear = latest.year; fiscalPeriod = latest.period
+                periods.choose(.financePeriods, .days(1), session: session)
+            }.storebenchWorking(unavailable)
             Button(downloadRunning ? "Stop Download" : working ? "Stop, Use a File" : "Use a Report File") {
                 if downloadRunning { Task { await cancelDownload() } } else { stop(); choose() }
             }.help(downloadRunning ? "Stop Download" : working ? "Stop and Use a Report File" : "Use a Report File").accessibilityLabel(downloadRunning ? "Stop Download" : working ? "Stop and Use a Report File" : "Use a Report File").storebenchWorking(reportingBusy || session == nil || downloadRunning && working)
@@ -127,7 +143,6 @@ import UniformTypeIdentifiers
         if jobReadFailed { return "SB-REPORT-JOB" }
         if let code = downloadJob?.code { return code }
         if let job = downloadJob, job.state == .complete, let result = job.result, result.reports == 0 {
-            if !result.unavailable.isEmpty { return "SB-REPORT-UNAVAILABLE" }
             if !result.noApp.isEmpty { return "SB-FINANCE-SCOPE" }
         }
         return nil
@@ -138,7 +153,11 @@ import UniformTypeIdentifiers
         let prefix = "Fiscal \(job.selection.year)-\(job.selection.period) · \(FinancialReports.regionName(job.selection.region)) · \(job.completed) of \(job.total) periods · \(job.bytes / 1024) KB. "
         switch job.state {
         case .running: return prefix + (job.phase == .preparing ? "Preparing the local review…" : "Downloading and checking reports…")
-        case .complete: return prefix + "\(job.result?.reports ?? 0) downloaded periods; \(job.result?.noApp.count ?? 0) without attributable rows; \(job.result?.unavailable.count ?? 0) unavailable. Open any waiting review before saving. Missing periods stay unknown."
+        case .complete:
+            if let result = job.result, result.reports == 0, result.noApp.isEmpty, !result.unavailable.isEmpty {
+                return prefix + "Awaiting Apple for \(result.unavailable.count) fiscal periods. Missing proceeds remain unknown."
+            }
+            return prefix + "\(job.result?.reports ?? 0) downloaded periods · \(job.result?.noApp.count ?? 0) without attributable rows · \(job.result?.unavailable.count ?? 0) unavailable. Open any waiting review before saving."
         case .failed: return prefix + (job.code.flatMap { NativeRecoveryCatalog.shared?.message($0, module: .finance) } ?? job.error ?? ReportingMessages.message("SB-REPORT-JOB"))
         case .cancelled: return prefix + "Download cancelled. Existing reports and any completed review are kept."
         }

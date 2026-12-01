@@ -18,7 +18,7 @@ struct AnalyticsView: View {
     @State private var choices = ViewPeriods()
     @Environment(\.recoveryNavigation) private var recovery
     @Environment(\.navigationPresentation) private var history
-    private struct Choices: Equatable { var kind, level, granularity: String }
+    private struct Choices: Codable, Equatable { var kind, level, granularity: String }
     private var readKey: String { "analytics/\(account.id)/\(app.id)" }
     init(account: Account, app: Account.App, session: WorkspaceSession?, initialKind: String? = nil, onPublish: @escaping () -> Void = {}, openLocalizations: (() -> Void)? = nil) {
         self.account = account; self.app = app; self.session = session; self.initialKind = initialKind; self.onPublish = onPublish
@@ -31,7 +31,8 @@ struct AnalyticsView: View {
             let value = try await session?.analytics(accountId: account.id, appId: app.id) ?? []
             guard !Task.isCancelled, contextId == context else { return }
             periods = value; history?.rememberRead(value, readKey)
-            if initialKind == nil, !value.contains(where: { $0.kind == kind && $0.level == level && $0.granularity == granularity }), let first = value.first {
+            if state == "loading", initialKind == nil, kind == "downloads", level == "standard", granularity == "DAILY",
+               !value.contains(where: { $0.kind == kind && $0.level == level && $0.granularity == granularity }), let first = value.first {
                 kind = first.kind; level = first.level; granularity = first.granularity
             }
             state = "ready"
@@ -59,6 +60,13 @@ struct AnalyticsView: View {
         StorebenchCardSection(title: "Saved Reports and Activity Dates", description: "These choices apply to the summary, breakdown, chart and top lists in this card. Activity dates use UTC; downloads use separate processing dates.") {
             reportFilters
             PeriodRangeField(choice: choices.rangeBinding(.analyticsRange, session: session), latest: latest)
+            StorebenchActionGroup {
+                Button("Reset Filters") {
+                    kind = periods.first?.kind ?? initialKind ?? "downloads"
+                    level = periods.first?.level ?? "standard"; granularity = periods.first?.granularity ?? "DAILY"
+                    choices.choose(.analyticsRange, .range(choices.preferences?.defaultRange ?? .all), session: session)
+                }
+            }
             PeriodPreferencesNotice(periods: choices)
         }
     }
@@ -80,7 +88,7 @@ struct AnalyticsView: View {
             case "failed": Card(title: "Saved Analytics reports could not be read", subtitle: "Existing reports have not been changed.") { EmptyView() }
             case "ready" where periods.isEmpty: Card(title: "No Analytics reports yet", subtitle: "Import reports or download existing instances once Apple has prepared them.") { EmptyView() }
             case "ready":
-                AnalyticsActivityView(periods: selected, kind: kind, range: try? choices.range(.analyticsRange).resolve(latest: latest), openLocalizations: openLocalizations, filters: AnyView(analysisFilters), actions: AnyView(downloadAction))
+                AnalyticsActivityView(periods: selected, kind: kind, range: try? choices.range(.analyticsRange).resolve(latest: latest), openLocalizations: openLocalizations, filters: AnyView(analysisFilters), actions: AnyView(downloadAction)).id(kind)
             default: AnalyticsActivityView.placeholder(filters: AnyView(analysisFilters), actions: AnyView(downloadAction))
             }
             ReportContextView(kind: .analytics, coverage: state == "failed" ? .unavailable : state == "ready" ? .saved(periods.map(\.endDate)) : .loading)
@@ -93,7 +101,10 @@ struct AnalyticsView: View {
             if let read = history?.rememberedRead(readKey, as: [AnalyticsPeriod].self) { periods = read; state = "ready" } else { periods = []; state = "loading" }
             await choices.load(session, scope: try? PeriodScope(accountId: account.id, appId: app.id)); if !Task.isCancelled { await load() }
         }
-        .historyValue("analytics", Binding(get: { Choices(kind: kind, level: level, granularity: granularity) }, set: { kind = $0.kind; level = $0.level; granularity = $0.granularity }))
+        .reportChoices("analytics", Binding(get: { Choices(kind: kind, level: level, granularity: granularity) }, set: {
+            if let initialKind, initialKind != $0.kind { return }
+            kind = $0.kind; level = $0.level; granularity = kind == "downloads" && level == "standard" ? "DAILY" : $0.granularity
+        }))
         .onDisappear { contextId = UUID() }
         .onChange(of: kind) { if kind == "downloads" && level == "standard" { granularity = "DAILY" } }
         .onChange(of: level) { if kind == "downloads" && level == "standard" { granularity = "DAILY" } }

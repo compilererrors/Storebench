@@ -11,6 +11,7 @@ struct AsoProgressView: View {
     @State private var measures: [String] = []
     @State private var granularity = AsoProgress.Granularity.day
     @State private var indexed = false
+    @State private var comparePrevious = false
     @State private var choices = ViewPeriods()
     @State private var points: [String: [AsoPoint]] = [:] { didSet { dataRevision += 1 } }
     @State private var reports = AsoProgress.Reports([:])
@@ -18,6 +19,8 @@ struct AsoProgressView: View {
     @State private var loadId = UUID()
     @State private var loading = false
     @State private var keepChoices = false
+    @State private var hasPickedMeasures = false
+    @State private var primaryLocale = ""
     @State private var notes: [ChartNote] = [] { didSet { dataRevision += 1 } }
     @State private var noteDate = Date()
     @State private var noteText = ""
@@ -26,13 +29,17 @@ struct AsoProgressView: View {
     @State private var dataRevision = 0
     @State private var presented: (input: PresentationInput, value: AsoProgress.Presentation)?
     @Environment(\.navigationPresentation) private var history
-    private struct Choices: Equatable { var locale: String; var fieldFilter: AsoProgress.FieldFilter; var measures: [String]; var granularity: AsoProgress.Granularity; var indexed: Bool }
+    private struct Choices: Equatable {
+        var locale: String, fieldFilter: AsoProgress.FieldFilter, measures: [String], granularity: AsoProgress.Granularity
+        var indexed, comparePrevious: Bool
+    }
     private struct Read: Codable, Sendable { let rows: [AsoProgressRow], locales: [String], primary: String, points: [String: [AsoPoint]], status: String }
-    private var readKey: String { "aso-progress/\(account.id)/\(app.id)" }
+    private var readKey: String { "aso-progress-v2/\(account.id)/\(app.id)" }
     /// Choices restored by Back stay through the read that follows, while they still exist in the saved data.
     private var choiceValue: Binding<Choices> {
-        Binding(get: { Choices(locale: locale, fieldFilter: fieldFilter, measures: measures, granularity: granularity, indexed: indexed) }, set: { value in
-            locale = value.locale; fieldFilter = value.fieldFilter; measures = value.measures; granularity = value.granularity; indexed = value.indexed; keepChoices = true
+        Binding(get: { Choices(locale: locale, fieldFilter: fieldFilter, measures: measures, granularity: granularity, indexed: indexed, comparePrevious: comparePrevious) }, set: { value in
+            locale = value.locale; fieldFilter = value.fieldFilter; measures = value.measures; granularity = value.granularity; indexed = value.indexed
+            comparePrevious = value.comparePrevious; keepChoices = true; hasPickedMeasures = true
         })
     }
     private var days: Int { choices.days(.asoCompare) }
@@ -42,16 +49,26 @@ struct AsoProgressView: View {
     private var range: PeriodDateRange? { try? choices.range(.asoProgressRange).resolve(latest: latest) }
     /// Everything that changes what is drawn. The data's own revision stands in for the saved listings, reports and notes.
     private struct PresentationInput: Equatable, Sendable {
-        let revision: Int, locale: String, fields: AsoProgress.FieldFilter, range: PeriodDateRange?, measures: [String], granularity: AsoProgress.Granularity, indexed: Bool
+        let revision: Int, locale: String, fields: AsoProgress.FieldFilter, range: PeriodDateRange?, measures: [String], granularity: AsoProgress.Granularity
+        let indexed, comparePrevious: Bool
     }
     private var presentationInput: PresentationInput {
-        PresentationInput(revision: dataRevision, locale: locale, fields: fieldFilter, range: range, measures: measures, granularity: granularity, indexed: indexed)
+        PresentationInput(revision: dataRevision, locale: locale, fields: fieldFilter, range: range, measures: measures, granularity: granularity,
+                          indexed: indexed, comparePrevious: comparePrevious)
     }
     /// The last prepared presentation. While a newer one is prepared, the earlier one stays on screen.
     private var presentation: AsoProgress.Presentation { presented?.value ?? .empty }
     private var rows: [AsoProgressRow] { presentation.rows }
     private var changed: [AsoProgressRow] { presentation.changed }
     private var markers: [SavedTimeSeries.Marker] { presentation.markers }
+    private var comparisonStatus: String {
+        guard comparePrevious else { return "" }
+        guard let prior = presentation.previousRange else { return "Choose a date range to compare it with the period immediately before it." }
+        guard series.contains(where: { $0.comparisonOf != nil && !$0.points.isEmpty }) else {
+            return "No comparable report values from \(prior.from) to \(prior.to). Indexed comparisons need a positive average in the selected period."
+        }
+        return "Previous period · \(prior.from) to \(prior.to)"
+    }
     /// Marker colors by kind: what a listing change changed, or your own note.
     static let markerKinds: [(kind: String, title: String, color: Color)] = AsoProgress.MarkerKind.allCases.map { kind in
         let token = switch kind { case .keywords: "color-warning"; case .names: "color-nav"; case .screenshots: "color-danger"; case .text: "chart-axis"; case .note: "color-success" }
@@ -82,12 +99,15 @@ struct AsoProgressView: View {
                         SavedComparisonTable(rows: changed, columns: [.init(id: "version", title: "Version", width: 180), .init(id: "changed", title: "Changed", width: 220)] + available.map { .init(id: $0, title: title($0), width: 200) }, cell: cell, numeric: { row, key in guard let value = impact(key, row), value.basis != .missing else { return nil }; return value.change }) { id in reveal = .init(id: id) }
                     }
                 }
-                Card(title: indexed ? "Measures indexed to their average (100)" : "Measures per \(granularity.rawValue)", subtitle: indexed ? "Each line is scaled so its average is 100. Dashed lines mark listing changes." : "Weeks and months show the average per reported day. Dashed lines mark listing changes. Use Indexed to compare measures of different size.") {
-                    ChartMeasureToggles(options: AsoProgress.metrics.filter { available.contains($0.key) }.map { (key: $0.key, title: $0.title) }, selection: $measures)
+                Card(title: indexed ? "Measures Indexed to 100" : "Measures per \(granularity.rawValue)", subtitle: indexed ? "Both periods use the selected period’s average for each measure. Listing changes have vertical markers." : "Weeks and months show the average per reported day. Listing changes have vertical markers.") {
+                    ChartMeasureToggles(options: AsoProgress.metrics.filter { available.contains($0.key) || measures.contains($0.key) }.map { (key: $0.key, title: $0.title) },
+                                        selection: Binding(get: { measures }, set: { measures = $0; hasPickedMeasures = true }))
                     StorebenchFormGrid {
-                        StorebenchPicker("Group by", selection: $granularity) { selectionOptions(AsoProgress.Granularity.allCases) { SelectionOption($0.rawValue.capitalized, value: $0) } }
+                        StorebenchPicker("Group By", selection: $granularity) { selectionOptions(AsoProgress.Granularity.allCases) { SelectionOption($0.rawValue.capitalized, value: $0) } }
                         ChartScalePicker(indexed: $indexed)
+                        StorebenchToggle("Compare Previous Period", isOn: $comparePrevious).storebenchControlID("aso-progress.previous-period")
                     }
+                    StorebenchTextSlot(text: comparisonStatus, height: 36, font: .sbCaption, color: StorebenchTheme.muted, live: true)
                     SavedReportChart(series: series, markers: markers, format: format, markerKinds: Self.markerKinds) { target in
                         if target.hasPrefix("note:") { reader.scrollTo("chart-notes", anchor: .top) } else { reveal = .init(id: target) }
                     }
@@ -104,14 +124,22 @@ struct AsoProgressView: View {
                 }
             }
         }
-        .task { await showRemembered(); await choices.load(session, scope: try? PeriodScope(accountId: account.id, appId: app.id)); await load() }
+        .task {
+            await showRemembered()
+            await choices.load(session, scope: try? PeriodScope(accountId: account.id, appId: app.id))
+            guard let session, !Task.isCancelled else { return }
+            await StorebenchPolling.repeating(every: .seconds(2),
+                stamp: { try? await session.asoProgressStamp(accountId: account.id, appId: app.id) },
+                working: { !status.isEmpty }, while: { !Task.isCancelled }) { await load() }
+        }
         .historyValue("aso-progress", choiceValue)
         .onDisappear { loadId = UUID(); loading = false }
         .task(id: presentationInput) {
             let input = presentationInput, rows = baseRows, notes = notes, points = points
             let worker = Task.detached(priority: .userInitiated) {
                 AsoProgress.presentation(baseRows: rows, locale: input.locale, fields: input.fields, range: input.range, notes: notes,
-                                         measures: input.measures, points: points, granularity: input.granularity, indexed: input.indexed)
+                                         measures: input.measures, points: points, granularity: input.granularity, indexed: input.indexed,
+                                         comparePrevious: input.comparePrevious)
             }
             let value = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
             guard !Task.isCancelled, presentationInput == input else { return }
@@ -243,39 +271,59 @@ struct AsoProgressView: View {
         guard let session else { return }
         let id = UUID(); loadId = id; loading = true
         defer { if loadId == id { loading = false } }
-        var messages: [String] = [], loadedAnalytics: [AnalyticsPeriod] = [], loadedSales: [SalesPresentation.Period] = [], primary = ""
+        var messages: [String] = [], loadedAnalytics: [AnalyticsPeriod]?, loadedSales: [SalesPresentation.Period]?
+        let listing: (revisions: [Revision], locales: [String], primaryLocale: String)?
         do {
-            let value = try await session.asoProgress(accountId: account.id, appId: app.id)
-            guard loadId == id, !Task.isCancelled else { return }
-            baseRows = AsoProgress.rows(value.revisions); locales = value.locales; primary = value.primaryLocale; chooseLocale(primary)
+            listing = try await session.asoProgress(accountId: account.id, appId: app.id)
         } catch {
-            guard loadId == id, !Task.isCancelled else { return }; baseRows = []; locales = []; locale = ""; messages.append("The saved listings could not be read.")
+            listing = nil
+            messages.append("The saved listings could not be refreshed.")
         }
         do { loadedAnalytics = try await session.analytics(accountId: account.id, appId: app.id) }
-        catch { messages.append("Analytics reports are not prepared yet; Analytics measures show no days.") }
+        catch { messages.append("Saved Analytics reports could not be refreshed.") }
         guard loadId == id, !Task.isCancelled else { return }
         do { loadedSales = try await session.salesPresentation(account: account, appId: app.id) }
-        catch { messages.append("Sales reports could not be read; Sales measures show no days.") }
+        catch { messages.append("Saved Sales reports could not be refreshed.") }
         guard loadId == id, !Task.isCancelled else { return }
-        do { notes = try await session.chartNotes(accountId: account.id, appId: app.id) }
-        catch { messages.append("Your chart notes could not be read.") }
+        do {
+            let savedNotes = try await session.chartNotes(accountId: account.id, appId: app.id)
+            if loadId == id, !Task.isCancelled, notes != savedNotes { notes = savedNotes }
+        } catch { messages.append("Your chart notes could not be refreshed.") }
         guard loadId == id, !Task.isCancelled else { return }
-        points = Dictionary(uniqueKeysWithValues: AsoProgress.metrics.map { ($0.key, AsoProgress.points($0.key, analytics: loadedAnalytics, sales: loadedSales)) })
-        reports = AsoProgress.Reports(points)
+        let worker = Task.detached(priority: .userInitiated) { [oldPoints = points, loadedAnalytics, loadedSales] in
+            var measured = oldPoints
+            for metric in AsoProgress.metrics {
+                let salesMeasure = metric.key == "paid" || metric.key == "free"
+                guard salesMeasure ? loadedSales != nil : loadedAnalytics != nil else { continue }
+                measured[metric.key] = AsoProgress.points(metric.key, analytics: loadedAnalytics ?? [], sales: loadedSales ?? [], reportedOnly: true)
+            }
+            return (listing.map { AsoProgress.rows($0.revisions) }, measured)
+        }
+        let (listed, measured) = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+        guard loadId == id, !Task.isCancelled else { return }
+        if let listing, let listed {
+            if baseRows != listed { baseRows = listed }
+            locales = listing.locales; primaryLocale = listing.primaryLocale; chooseLocale(primaryLocale)
+            keepChoices = !locales.isEmpty
+        }
+        if points != measured { points = measured; reports = AsoProgress.Reports(points) }
         chooseMeasures(); status = messages.joined(separator: " ")
-        history?.rememberRead(Read(rows: baseRows, locales: locales, primary: primary, points: points, status: status), readKey)
+        if messages.isEmpty {
+            history?.rememberRead(Read(rows: baseRows, locales: locales, primary: primaryLocale, points: points, status: status), readKey)
+        }
     }
     private func chooseLocale(_ primary: String) {
         if !keepChoices || !(locale.isEmpty || locales.contains(locale)) { locale = AsoProgress.initialLocale(locales, primary: primary) }
     }
     private func chooseMeasures() {
-        let kept = measures.filter { !(points[$0] ?? []).isEmpty }
-        measures = keepChoices && !kept.isEmpty ? kept : AsoProgress.initialMeasures(points)
+        guard !hasPickedMeasures, !available.isEmpty else { return }
+        measures = AsoProgress.initialMeasures(points)
+        hasPickedMeasures = true
     }
     /// Two years of daily measures decode away from the main thread.
     private func showRemembered() async {
         guard baseRows.isEmpty, points.isEmpty, let read = await history?.rememberedDecodedRead(readKey, as: Read.self), baseRows.isEmpty, points.isEmpty else { return }
         baseRows = read.rows; locales = read.locales; points = read.points; reports = AsoProgress.Reports(read.points); status = read.status
-        chooseLocale(read.primary); chooseMeasures()
+        primaryLocale = read.primary; chooseLocale(primaryLocale); keepChoices = !locales.isEmpty; chooseMeasures()
     }
 }

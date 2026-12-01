@@ -34,6 +34,13 @@ import Testing
         }
         #expect(SyncReceipt.analyticsLocal(pairs, kind: "downloads", level: "standard", granularity: "DAILY") == analytics["local"]?.text)
     }
+    @Test func reporterReceiptsIdentifyTheExactConnection() {
+        let scope = ProductScope(ids: [], complete: true), day = "2026-02-04"
+        let legacy = SyncReceipt.salesKey(vendor: "200000", reporterAccount: "1000", sku: nil, scope: scope, day: day)
+        let first = SyncReceipt.salesKey(vendor: "200000", reporterAccount: "1000", sku: nil, scope: scope, day: day, reporterCredentialId: "synthetic-first")
+        let replacement = SyncReceipt.salesKey(vendor: "200000", reporterAccount: "1000", sku: nil, scope: scope, day: day, reporterCredentialId: "synthetic-replacement")
+        #expect(Set([legacy, first, replacement]).count == 3)
+    }
     @Test func mergeIsBoundedReplacesKeysAndKeepsStableTies() throws {
         let old = SyncReceipts(accountId: "synthetic-account", appId: "1000000001", entries: (0..<1000).map { receipt($0) })
         let newer = receipt(500, checkedAt: "2026-02-05T00:00:00.000Z"), merged = try old.merging([newer, receipt(1000)])

@@ -36,7 +36,7 @@ public enum SyncSetupGuide {
         return [reportsStep(reports), analyticsStep(analytics), fiscalStep(fiscal), syncStep(synced ? .done : .todo)]
     }
     static func reportsStep(_ state: State) -> Step {
-        Step(id: "reports", title: "Connect Sales and Trends and financial reports", detail: "Paste a Reporter token from App Store Connect (Trends → Sales and Trends Reports → About Reports (?) → Generate Reporter Token), or save a vendor number for a team key. Done once, in Sales and Trends.", action: "Connect Reports", source: "sales", state: state)
+        Step(id: "reports", title: "Connect Sales and Trends and Financial Reports", detail: "In Settings → Accounts, choose Set Up Reports and add your vendor number to use the saved Team API key. You can also connect Apple Reporter. The connection applies to every app under this account.", action: "Connect Reports", source: "sales", state: state)
     }
     static func analyticsStep(_ state: State) -> Step {
         Step(id: "analytics", title: "Turn on Analytics reports", detail: "Ask Apple to start preparing Analytics reports for this app. Apple takes a day or two to deliver the first ones.", action: "Set Up Analytics", source: "downloads", state: state)

@@ -10,8 +10,7 @@ extension WorkspaceSession {
         let catalogs = try await [downloads, engagement]
         try Task.checkCancellation(); try reviewsScope(account, appId: appId); _ = try currentAccount(account, client: client)
         let checked = CustomerReview.isoString(now)
-        let connected = try FileMutex.withLock(reportingMutex(accountId: account.id)) { try salesConnection(accountId: account.id).map { $0.reporter != nil || account.keyType == "team" && !$0.vendorNumber.isEmpty } ?? false }
-        let finance = try financialDownloadJob(account: account, appId: appId, now: now)
+        let connected = try reportingConnection(account: account, appId: appId).connection?.source(for: account) != nil
         func needs(_ key: String, _ code: String) -> SyncItem { SyncItem(key: key, state: .attention, detail: ReportingMessages.message(code), checkedAt: checked, code: code) }
         var items = [connected ? SyncItem(key: "sales", state: .ready, detail: "Reporting connection is set up. Run Sync or open Sales to download reports; this check downloaded none.", checkedAt: checked) : needs("sales", "SB-SYNC-CONNECTION")]
         for (index, key) in ["downloads", "engagement"].enumerated() {
@@ -22,7 +21,7 @@ extension WorkspaceSession {
                 items.append(SyncItem(key: key, state: .ready, detail: "Analytics reports are available in Apple. Open Analytics or run Sync to download them; this status check downloaded no report data.", checkedAt: checked))
             } else { items.append(SyncItem(key: key, state: .waiting, detail: "Analytics report generation is enabled in Apple. Reports are still being prepared; this status check downloaded no report data.", checkedAt: checked)) }
         }
-        items.append(finance == nil ? needs("finance", "SB-SYNC-FISCAL-PERIOD") : !connected ? needs("finance", "SB-SYNC-CONNECTION") : SyncItem(key: "finance", state: .ready, detail: "A fiscal selection and reporting connection are saved. Open Finance to review or download reports; this check downloaded none.", checkedAt: checked))
+        items.append(connected ? SyncItem(key: "finance", state: .ready, detail: "The reporting connection is saved. Sync checks recent Apple fiscal periods and opens any new reports for local review.", checkedAt: checked) : needs("finance", "SB-SYNC-CONNECTION"))
         // A setup check is a disposable projection, never a replacement for saved source results.
         try storeAccess { store in try store.transaction { current in
             let key = "\(account.id):\(appId)", previous = try current("sync_setup", key).map { try JSONText.parse($0.payload) }

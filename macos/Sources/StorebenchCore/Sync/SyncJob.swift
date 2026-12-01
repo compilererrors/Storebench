@@ -50,7 +50,7 @@ public struct SyncItem: Identifiable, Sendable, Equatable {
         case .synced: return "Checked and saved locally."
         case .partial: return "Some requested data remains unavailable or incomplete. Missing activity is unknown."
         case .ready: return "Connection is ready. Open this source to download or review reports."
-        case .waiting: return "Setup was checked. Wait for Apple to prepare the reports."
+        case .waiting: return "Waiting for Apple to make the reports available."
         case .attention: return reviewId != nil ? "Downloaded. Open Finance to review the fiscal dates and changes, then save the reports." : "This source needs attention. Open it to review its saved status."
         case .failed: return "This source could not be synced. Saved data is kept."
         }
