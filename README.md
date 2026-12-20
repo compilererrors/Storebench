@@ -6,7 +6,7 @@ Storebench is a native Mac app for developers managing several apps in App Store
 
 Edits stay on your Mac until you prepare a review and approve sending them to Apple. A local save, an upload and a public release are separate steps.
 
-**[Download for Mac](https://github.com/compilererrors/Storebench/releases/latest)** · [Requirements and editions](#requirements) · [License](#license) · [See all screenshots](#screenshots)
+**[Download for Mac](https://github.com/compilererrors/Storebench/releases/latest)** · [Install with Homebrew](#install-with-homebrew) · [Requirements and editions](#requirements) · [License](#license) · [See all screenshots](#screenshots)
 
 ## Set country prices without working through them one by one
 
@@ -55,6 +55,16 @@ Use **Create Media** to make your own App Store cards with layouts, headlines, f
 Translate the finished card set into more languages while keeping its layout and screenshots. Save the PNGs to **Asset Library**, ready to use in a release.
 
 [See screenshot ordering and card creation](#screenshots-and-card-creation), or [see Asset Library](#asset-library).
+
+## Install with Homebrew
+
+Install the direct edition on Apple silicon or Intel with this command in Terminal.
+
+```sh
+brew install --cask compilererrors/tap/storebench
+```
+
+If Homebrew asks for confirmation, check that it names `compilererrors/tap/storebench` before you approve.
 
 ## Requirements
 
